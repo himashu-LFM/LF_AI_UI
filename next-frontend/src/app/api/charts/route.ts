@@ -4,6 +4,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 import { proxyBackendOrigin } from "@/lib/proxyBackendOrigin";
+import { proxyUpstreamResponse } from "@/lib/proxyUpstreamResponse";
 
 export async function GET(request: NextRequest) {
   const userId = request.nextUrl.searchParams.get("userId") ?? "";
@@ -28,6 +29,6 @@ export async function GET(request: NextRequest) {
     const text = await upstream.text().catch(() => "");
     return new Response(text || "Upstream error", { status: upstream.status });
   }
-  return upstream;
+  return proxyUpstreamResponse(upstream);
 }
 

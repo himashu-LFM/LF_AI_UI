@@ -4,6 +4,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 import { proxyBackendOrigin } from "@/lib/proxyBackendOrigin";
+import { proxyUpstreamResponse } from "@/lib/proxyUpstreamResponse";
 
 export async function POST(request: NextRequest) {
   let body: unknown;
@@ -26,6 +27,6 @@ export async function POST(request: NextRequest) {
     return new Response(text || "Upstream error", { status: upstream.status });
   }
 
-  return upstream;
+  return proxyUpstreamResponse(upstream);
 }
 

@@ -4,6 +4,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 import { proxyBackendOrigin } from "@/lib/proxyBackendOrigin";
+import { proxyUpstreamResponse } from "@/lib/proxyUpstreamResponse";
 
 export async function DELETE(request: NextRequest, context: { params: Promise<{ chartId: string }> }) {
   const { chartId } = await context.params;
@@ -33,6 +34,6 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     const text = await upstream.text().catch(() => "");
     return new Response(text || "Upstream error", { status: upstream.status });
   }
-  return upstream;
+  return proxyUpstreamResponse(upstream);
 }
 
