@@ -2,7 +2,10 @@ import type { NextRequest } from "next/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+/** Allow long OpenAI / native slide work when deployed (Vercel Pro+). */
+export const maxDuration = 300;
 
+import { fetchBackendWithAiTimeout } from "@/lib/aiUpstreamProxy";
 import { proxyBackendOrigin } from "@/lib/proxyBackendOrigin";
 import { proxyUpstreamResponse } from "@/lib/proxyUpstreamResponse";
 
@@ -17,12 +20,24 @@ export async function POST(request: NextRequest, context: { params: Promise<{ sl
   }
 
   const url = `${proxyBackendOrigin()}/api/v1/slides/${encodeURIComponent(slideId)}/ai-edit`;
-  const upstream = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    cache: "no-store",
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetchBackendWithAiTimeout(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return Response.json(
+      {
+        errorCode: "UPSTREAM_UNREACHABLE",
+        message: `Cannot reach backend at ${proxyBackendOrigin()}: ${msg}`,
+        detail: msg,
+      },
+      { status: 502 },
+    );
+  }
 
   if (!upstream.ok) {
     const text = await upstream.text().catch(() => "");

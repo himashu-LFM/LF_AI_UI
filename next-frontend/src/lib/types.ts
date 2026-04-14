@@ -70,6 +70,8 @@ export type SlideContent = {
   qualityEngagement?: number;
   qualityVisualBalance?: number;
   qualityVisualType?: string;
+  /** Iconify-backed topic icon (from backend keyword resolution). */
+  slideIcon?: { id: string; url: string; source?: string };
   [k: string]: unknown;
 };
 
@@ -94,6 +96,8 @@ export type ApiPresentation = {
   id: string;
   userId: string;
   templateId?: string | null;
+  /** Native API: stored template key (built-in or `pptx:...`). */
+  templateName?: string | null;
   /** Denormalized key from API — matches chosen theme when `template` join is missing. */
   templateKey?: string | null;
   /** Present when `GET /presentations/:id` includes template — used to sync deck theme in the editor. */

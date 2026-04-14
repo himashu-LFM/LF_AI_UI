@@ -26,6 +26,8 @@ type PreviewSlide = {
   persisted?: boolean;
   slideId?: string;
   generatedImageUrl?: string;
+  /** From API `content.slideIcon` (Iconify); omitted during chunk streaming, set on slide_complete. */
+  slideIcon?: { id: string; url: string; source?: string };
   received?: Partial<Record<"title" | "subtitle" | "bullets" | "description" | "highlight", boolean>>;
 };
 
@@ -227,6 +229,18 @@ export function StreamingViewer({ request, onCompleted, onFallbackRequired, onOp
       const layoutPreset =
         typeof content?.gammaStyle?.layoutPreset === "string" ? (content.gammaStyle.layoutPreset as PreviewSlide["layoutPreset"]) : undefined;
       const genUrl = typeof content?.generatedImageUrl === "string" ? content.generatedImageUrl : "";
+      const slideIconRaw = content?.slideIcon;
+      const slideIcon =
+        slideIconRaw &&
+        typeof slideIconRaw === "object" &&
+        typeof (slideIconRaw as { id?: string }).id === "string" &&
+        typeof (slideIconRaw as { url?: string }).url === "string"
+          ? {
+              id: String((slideIconRaw as { id: string }).id),
+              url: String((slideIconRaw as { url: string }).url),
+              source: typeof (slideIconRaw as { source?: string }).source === "string" ? (slideIconRaw as { source: string }).source : undefined,
+            }
+          : undefined;
 
       lockedFieldsRef.current[idx] = {}; // allow future edits after completion
       setLiveFieldBySlide((prev) => {
@@ -248,6 +262,7 @@ export function StreamingViewer({ request, onCompleted, onFallbackRequired, onOp
                 keyMessage,
                 layoutPreset,
                 generatedImageUrl: genUrl || s.generatedImageUrl,
+                slideIcon: slideIcon ?? s.slideIcon,
                 persisted: true,
                 received: { ...(s.received ?? {}), title: true, subtitle: true, bullets: true, description: true, highlight: true },
               }
@@ -382,6 +397,7 @@ export function StreamingViewer({ request, onCompleted, onFallbackRequired, onOp
           fontSize: 18,
         },
         generatedImageUrl: s.generatedImageUrl ?? "",
+        ...(s.slideIcon ? { slideIcon: s.slideIcon } : {}),
       },
     };
   }

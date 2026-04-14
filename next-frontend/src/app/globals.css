@@ -88,3 +88,275 @@ button:not(:disabled):active {
   font-family: var(--ui-font-heading);
 }
 
+/* Animated home-arrow button (deck preview header). */
+.lf-home-arrow-btn {
+  display: inline-flex;
+  position: relative;
+  width: 56px;
+  height: 56px;
+  margin: 0;
+  overflow: hidden;
+  outline: none;
+  background: transparent;
+  cursor: pointer;
+  border: 0;
+}
+
+.lf-home-arrow-btn::before,
+.lf-home-arrow-btn::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  inset: 7px;
+}
+
+.lf-home-arrow-btn::before {
+  border: 3px solid rgba(250, 204, 21, 0.55);
+  transition: opacity 0.4s cubic-bezier(0.77, 0, 0.175, 1) 80ms, transform 0.5s cubic-bezier(0.455, 0.03, 0.515, 0.955) 80ms;
+}
+
+.lf-home-arrow-btn::after {
+  border: 3px solid rgba(96, 165, 250, 0.85);
+  transform: scale(1.28);
+  transition: opacity 0.4s cubic-bezier(0.165, 0.84, 0.44, 1), transform 0.5s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  opacity: 0;
+}
+
+.lf-home-arrow-btn:hover::before,
+.lf-home-arrow-btn:focus-visible::before {
+  opacity: 0;
+  transform: scale(0.68);
+  transition: opacity 0.4s cubic-bezier(0.165, 0.84, 0.44, 1), transform 0.5s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+.lf-home-arrow-btn:hover::after,
+.lf-home-arrow-btn:focus-visible::after {
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 0.4s cubic-bezier(0.77, 0, 0.175, 1) 80ms, transform 0.5s cubic-bezier(0.455, 0.03, 0.515, 0.955) 80ms;
+}
+
+.lf-home-arrow-box {
+  display: flex;
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.lf-home-arrow-elem {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  color: #fef3c7;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.lf-home-arrow-btn:hover .lf-home-arrow-box,
+.lf-home-arrow-btn:focus-visible .lf-home-arrow-box {
+  transition: transform 0.4s;
+  transform: translateX(-56px);
+}
+
+/* Voltage-style generate button (theme-matched). */
+.lf-voltage-button {
+  position: relative;
+  display: inline-flex;
+}
+
+.lf-voltage-button-btn {
+  position: relative;
+  z-index: 2;
+  color: #111827;
+  background: linear-gradient(90deg, #facc15, #fde047 52%, #fbbf24);
+  padding: 0.85rem 2.25rem;
+  border-radius: 999px;
+  border: 2px solid rgba(250, 204, 21, 0.75);
+  font-size: 0.92rem;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  font-weight: 800;
+  transition: filter 0.3s, transform 0.2s, opacity 0.2s;
+}
+
+.lf-voltage-button-btn:hover {
+  cursor: pointer;
+  filter: brightness(1.04);
+}
+
+.lf-voltage-button-btn:hover + svg,
+.lf-voltage-button-btn:hover + svg + .lf-voltage-dots,
+.lf-voltage-button-btn:focus-visible + svg,
+.lf-voltage-button-btn:focus-visible + svg + .lf-voltage-dots {
+  opacity: 1;
+}
+
+.lf-voltage-svg {
+  display: block;
+  position: absolute;
+  top: -0.65em;
+  left: -0.2em;
+  width: calc(100% + 0.4em);
+  height: calc(100% + 1.25em);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s;
+  transition-delay: 0.1s;
+  z-index: 1;
+}
+
+.lf-voltage-svg path {
+  stroke-dasharray: 100;
+  filter: url("#lf-voltage-glow");
+}
+
+.lf-voltage-svg path.lf-line-1 {
+  stroke: #fef08a;
+  stroke-dashoffset: 0;
+  animation: lf-spark-1 3s linear infinite;
+}
+
+.lf-voltage-svg path.lf-line-2 {
+  stroke: #67e8f9;
+  stroke-dashoffset: 500;
+  animation: lf-spark-2 3s linear infinite;
+}
+
+.lf-voltage-dots {
+  opacity: 0;
+  transition: opacity 0.3s;
+  transition-delay: 0.25s;
+}
+
+.lf-voltage-dots .lf-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  background: #fef9c3;
+  border-radius: 999px;
+  position: absolute;
+  opacity: 0;
+}
+
+.lf-voltage-dots .lf-dot-1 {
+  top: 0.1rem;
+  left: 18%;
+  animation: lf-fly-up 3s linear infinite;
+}
+
+.lf-voltage-dots .lf-dot-2 {
+  top: 0.1rem;
+  left: 54%;
+  animation: lf-fly-up 3s linear infinite;
+  animation-delay: 0.45s;
+}
+
+.lf-voltage-dots .lf-dot-3 {
+  top: 0.1rem;
+  left: 80%;
+  animation: lf-fly-up 3s linear infinite;
+  animation-delay: 0.95s;
+}
+
+.lf-voltage-dots .lf-dot-4 {
+  bottom: 0.05rem;
+  left: 30%;
+  animation: lf-fly-down 3s linear infinite;
+  animation-delay: 2.35s;
+}
+
+.lf-voltage-dots .lf-dot-5 {
+  bottom: 0.05rem;
+  left: 66%;
+  animation: lf-fly-down 3s linear infinite;
+  animation-delay: 1.35s;
+}
+
+@keyframes lf-spark-1 {
+  to {
+    stroke-dashoffset: -1000;
+  }
+}
+
+@keyframes lf-spark-2 {
+  to {
+    stroke-dashoffset: -500;
+  }
+}
+
+@keyframes lf-fly-up {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.2);
+  }
+  5% {
+    opacity: 1;
+    transform: translateY(-1rem) scale(0.45);
+  }
+  10%,
+  100% {
+    opacity: 0;
+    transform: translateY(-2.2rem) scale(0.2);
+  }
+}
+
+@keyframes lf-fly-down {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.2);
+  }
+  5% {
+    opacity: 1;
+    transform: translateY(1rem) scale(0.45);
+  }
+  10%,
+  100% {
+    opacity: 0;
+    transform: translateY(2.2rem) scale(0.2);
+  }
+}
+
+/* Neumorphic offset-press button effect (theme-matched). */
+.lf-neu-btn {
+  transition: transform 180ms ease, box-shadow 180ms ease, filter 180ms ease;
+}
+
+.lf-neu-btn:not(:disabled) {
+  box-shadow: 6px 6px 0 #0b0b0b, 0 0 0 1px rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(0, 0, 0, 0.42);
+}
+
+.lf-neu-btn:not(:disabled):hover {
+  box-shadow: none;
+  transform: translateX(6px) translateY(6px);
+  filter: brightness(1.03);
+}
+
+/* Gamma-style premium card slides (three_cards, stats_split) */
+@keyframes gamma-premium-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.gamma-premium-card-enter {
+  animation: gamma-premium-card-enter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gamma-premium-card-enter:nth-child(1) {
+  animation-delay: 0ms;
+}
+.gamma-premium-card-enter:nth-child(2) {
+  animation-delay: 0.12s;
+}
+.gamma-premium-card-enter:nth-child(3) {
+  animation-delay: 0.22s;
+}
+

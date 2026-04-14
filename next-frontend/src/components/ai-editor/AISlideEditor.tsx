@@ -6,6 +6,7 @@ import { updateSlide } from "@/lib/api";
 import type { ApiSlide } from "@/lib/types";
 import { useToast } from "@/components/common/ToastProvider";
 import { ChartRenderer, type ChartPayload } from "@/components/charts/ChartRenderer";
+import { messageFromApiErrorBody } from "@/lib/aiUpstreamProxy";
 
 type UnifiedEditResponse = { updatedSlide: ApiSlide };
 
@@ -79,7 +80,7 @@ export function AISlideEditor({ open, onClose, slide, onBeforeAiSlideChange, onO
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(text || `AI edit failed (${res.status})`);
+      throw new Error(messageFromApiErrorBody(text, res.status));
     }
 
     const json = (await res.json()) as UnifiedEditResponse;

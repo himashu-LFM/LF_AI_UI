@@ -3,15 +3,35 @@ export type TemplateTheme = {
   card: { fill: string; radius: number; shadow: boolean };
   title: { color: string; fontSize: number; bold?: boolean };
   body: { color: string; fontSize: number };
+  /** FMOS extended palette (optional; FMOS uses FMOSSlideRenderer, not gamma layoutPreset). */
+  primaryColor?: string;
+  backgroundColor?: string;
+  textColor?: string;
+  accentColor?: string;
+  fontFamily?: string;
 };
+
+/** Built-in color themes vs user-uploaded PPTX masters vs FMOS native export (preview uses export rasterization). */
+export type TemplateKind = "theme" | "pptx" | "fmos";
 
 export type TemplateCard = {
   key: string;
   displayName: string;
   theme: TemplateTheme;
+  kind?: TemplateKind;
 };
 
 export const TEMPLATE_CARDS: TemplateCard[] = [
+  {
+    key: "lfTemplate",
+    displayName: "LF Template",
+    theme: {
+      background: "#05070c",
+      card: { fill: "#0c1118", radius: 0.4, shadow: true },
+      title: { color: "#FFFFFF", fontSize: 34, bold: true },
+      body: { color: "#cbd5e1", fontSize: 18 },
+    },
+  },
   /** Matches deck preview / `GAMMA_DECK_PREVIEW` — default when no other theme is chosen. */
   {
     key: "gammaDefault",
@@ -121,6 +141,23 @@ export const TEMPLATE_CARDS: TemplateCard[] = [
       card: { fill: "#F1FAF7", radius: 0.4, shadow: true },
       title: { color: "#2C6E65", fontSize: 32 },
       body: { color: "#3B8276", fontSize: 18 },
+    },
+  },
+  /** 12th built-in: native 6-slide FMOS — dedicated browser preview (FMOSSlideRenderer). */
+  {
+    key: "fmos",
+    displayName: "FMOS — Film & Trailer Report",
+    kind: "fmos",
+    theme: {
+      background: "#0A0A0A",
+      card: { fill: "#1A1A1A", radius: 0.4, shadow: true },
+      title: { color: "#F6CB04", fontSize: 32, bold: true },
+      body: { color: "#FFFFFF", fontSize: 16 },
+      primaryColor: "#F6CB04",
+      backgroundColor: "#0A0A0A",
+      textColor: "#FFFFFF",
+      accentColor: "#F6CB04",
+      fontFamily: "Arial",
     },
   },
 ];

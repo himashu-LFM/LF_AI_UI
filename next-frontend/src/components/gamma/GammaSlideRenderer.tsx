@@ -1,10 +1,11 @@
 "use client";
 
 import type { CSSProperties, ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { ApiSlide, SlideContent } from "@/lib/types";
 import type { GammaSlideStyle } from "@/lib/gammaTypes";
-import { getMergedGammaStyle } from "@/lib/gammaDefaults";
+import { getMergedGammaStyle, normalizeGammaLayoutPreset } from "@/lib/gammaDefaults";
+import { iconifySvgUrl } from "@/lib/slideIcon";
 import { ChartRenderer, type ChartPayload } from "@/components/charts/ChartRenderer";
 import { plainToRuns, runsToPlain, type RichTextRun } from "@/lib/richText";
 import { RichTextBlock } from "@/components/gamma/RichTextBlock";
@@ -55,6 +56,169 @@ function hexToRgba(hex: string, alpha: number) {
 
 function hashOf(text: string): number {
   return text.split("").reduce((acc, ch, i) => (acc + ch.charCodeAt(0) * (i + 1)) % 2147483647, 0);
+}
+
+/** stats_split: `BIG|LABEL|BODY` or legacy numeric line */
+function parseStatBulletLine(raw: string, fallbackBody: string): { big: string; label: string; body: string } {
+  const s = String(raw ?? "").trim();
+  if (!s) return { big: "—", label: "Metric", body: fallbackBody };
+  const parts = s.split("|").map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 3) return { big: parts[0], label: parts[1], body: parts.slice(2).join(" ") };
+  if (parts.length === 2) return { big: parts[0], label: parts[1], body: fallbackBody };
+  const m = s.match(/^([\d,+.\s]+%?|[\d.]+\+?)\s+(.+)$/);
+  if (m) {
+    const rest = m[2].trim();
+    const cut = rest.search(/[.!?]\s+/);
+    if (cut > 8 && cut < 90) {
+      return { big: m[1].trim(), label: rest.slice(0, cut).trim(), body: rest.slice(cut + 1).trim() };
+    }
+    return { big: m[1].trim(), label: rest, body: fallbackBody };
+  }
+  return { big: "—", label: s, body: fallbackBody || "" };
+}
+
+type CardParsed = { iconKey: string; heading: string; body: string; imageUrl?: string };
+
+/** Heuristic split when the model returns one long line without pipes. */
+function splitPlainCardLine(s: string, idx: number): CardParsed {
+  const t = s.trim();
+  if (!t) return { iconKey: ["handshake", "heart", "flame"][idx % 3], heading: "—", body: "" };
+  const em = t.indexOf(" — ");
+  if (em > 12 && em < 180) {
+    return {
+      iconKey: ["handshake", "heart", "flame"][idx % 3],
+      heading: t.slice(0, em).trim(),
+      body: t.slice(em + 3).trim(),
+    };
+  }
+  const two = t.match(/^(.+?[.!?])\s+(.{8,})$/);
+  if (two && two[1].length < 140) {
+    return {
+      iconKey: ["handshake", "heart", "flame"][idx % 3],
+      heading: two[1].trim(),
+      body: two[2].trim(),
+    };
+  }
+  return { iconKey: ["handshake", "heart", "flame"][idx % 3], heading: t, body: "" };
+}
+
+/** three_cards: `ICON|HEADING|BODY`, optional `https://...|HEADING|BODY`, or `Heading: Body` */
+function parseCardBulletLine(raw: string, idx: number): CardParsed {
+  const s = String(raw ?? "").trim();
+  const parts = s.split("|").map((p) => p.trim());
+  if (parts.length >= 3) {
+    const a = parts[0];
+    if (/^https?:\/\//i.test(a)) {
+      return { iconKey: "handshake", heading: parts[1], body: parts.slice(2).join(" | "), imageUrl: a };
+    }
+    return { iconKey: (a || "handshake").toLowerCase(), heading: parts[1], body: parts.slice(2).join(" | ") };
+  }
+  const colon = s.indexOf(":");
+  if (colon > 0 && colon < s.length - 2) {
+    return {
+      iconKey: ["handshake", "heart", "flame"][idx % 3],
+      heading: s.slice(0, colon).trim(),
+      body: s.slice(colon + 1).trim(),
+    };
+  }
+  return splitPlainCardLine(s, idx);
+}
+
+function SlideTopicIcon({
+  url,
+  accent,
+  position = "tl",
+}: {
+  url: string;
+  accent: string;
+  position?: "tl" | "tc";
+}) {
+  const pos =
+    position === "tc" ? "left-1/2 top-4 z-[5] -translate-x-1/2" : "left-3 top-3 z-[5] sm:left-4 sm:top-4";
+  return (
+    <div
+      className={`pointer-events-none absolute flex h-9 w-9 items-center justify-center rounded-lg border border-white/12 bg-black/20 p-1.5 shadow-sm backdrop-blur-md sm:h-10 sm:w-10 ${pos}`}
+      style={{ borderColor: hexToRgba(accent, 0.35) }}
+      aria-hidden
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={url} alt="" className="h-6 w-6 object-contain opacity-95 sm:h-7 sm:w-7" />
+    </div>
+  );
+}
+
+function isGammaPlaceholderBody(text: string): boolean {
+  const t = String(text ?? "")
+    .trim()
+    .toLowerCase();
+  if (!t) return false;
+  return (
+    t.includes("add one short evidence line") ||
+    t.includes("keep this point concise") ||
+    t.includes("keep the metric context practical") ||
+    t === "keep this point concise, specific, and useful."
+  );
+}
+
+function normalizeCardIconKey(name: string, idx: number): string {
+  const k = (name || "").toLowerCase().trim();
+  const map: Record<string, string> = {
+    handshake: "handshake",
+    partners: "handshake",
+    trust: "handshake",
+    heart: "heart",
+    care: "heart",
+    philanthropy: "heart",
+    flame: "flame",
+    energy: "flame",
+    passion: "flame",
+    globe: "globe",
+    global: "globe",
+    world: "globe",
+    spark: "spark",
+    idea: "spark",
+    innovation: "spark",
+    target: "target",
+    goal: "target",
+    focus: "target",
+  };
+  return map[k] || ["handshake", "heart", "flame", "globe", "spark", "target"][idx % 6];
+}
+
+function CardGlyphIcon({ name, fallbackIdx = 0 }: { name: string; fallbackIdx?: number }) {
+  const gid = useId().replace(/:/g, "");
+  const stroke = `url(#${gid})`;
+  const k = normalizeCardIconKey(name, fallbackIdx);
+  return (
+    <svg className="h-11 w-11" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#67e8f9" />
+          <stop offset="100%" stopColor="#f472b6" />
+        </linearGradient>
+      </defs>
+      {k === "heart" ? (
+        <path d="M12 20s-6.5-4.35-8.5-9.2A5.3 5.3 0 0 1 12 5.5a5.3 5.3 0 0 1 8.5 5.3C18.5 15.65 12 20 12 20z" />
+      ) : k === "flame" ? (
+        <path d="M12 2c1 3 4 4 4 8 0 3-2 5-4 6-2-1-4-3-4-6 0-4 3-5 4-8z" />
+      ) : k === "globe" ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
+        </>
+      ) : k === "spark" ? (
+        <path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z" />
+      ) : k === "target" ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <circle cx="12" cy="12" r="5" />
+          <circle cx="12" cy="12" r="2" />
+        </>
+      ) : (
+        <path d="M8 11a4 4 0 0 1 8 0v1H8v-1z M6 12h12v2a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4v-2z" />
+      )}
+    </svg>
+  );
 }
 
 /** AI-styled overlay actions: hover/focus on desktop; always visible when primary input has no hover (touch). */
@@ -174,6 +338,8 @@ export function GammaSlideRenderer({
     fontSize: number;
     fontWeight: number;
   };
+  const rawLayoutPreset = g.layoutPreset;
+  const layoutPreset = normalizeGammaLayoutPreset(g.layoutPreset);
   const lineSpacing =
     typeof g.lineSpacing === "number" && Number.isFinite(g.lineSpacing) && g.lineSpacing > 0 ? g.lineSpacing : null;
   const paraAfterPt =
@@ -187,7 +353,7 @@ export function GammaSlideRenderer({
   const legacyLineHeightPx =
     legacyLineHeightPt == null && typeof g.lineHeightPx === "number" && Number.isFinite(g.lineHeightPx) ? g.lineHeightPx : null;
   const bullets = Array.isArray(slide.content.bullets) ? (slide.content.bullets as string[]) : [];
-  const maxBullets = g.textPrimary ? 7 : 5;
+  const maxBullets = layoutPreset === "three_cards" || layoutPreset === "stats_split" ? 3 : g.textPrimary ? 24 : 20;
   const bulletsDisplay = bullets.slice(0, maxBullets);
   const refs = Array.isArray(slide.content.references) ? (slide.content.references as string[]) : [];
   const keyMessage = typeof slide.content.keyMessage === "string" ? slide.content.keyMessage : "";
@@ -199,6 +365,28 @@ export function GammaSlideRenderer({
     (typeof slide.content.highlight === "string" && slide.content.highlight.trim().length > 0
       ? slide.content.highlight.trim()
       : "") || keyMessage;
+  /** Bottom takeaway line (key message first, else highlight). */
+  const footerLine =
+    keyMessage.trim() ||
+    (typeof slide.content.highlight === "string" && slide.content.highlight.trim()
+      ? slide.content.highlight.trim()
+      : "");
+  /** Full-width chrome (one line each): header = scope, footer = takeaway — with sensible fallbacks. */
+  const rawHighlight = typeof slide.content.highlight === "string" ? slide.content.highlight.trim() : "";
+  const chromeHeaderLine =
+    subtitle ||
+    (slide.title.length > 105 ? `${slide.title.slice(0, 102)}…` : slide.title);
+  const chromeFooterLine =
+    keyMessage.trim() ||
+    rawHighlight ||
+    (bulletsDisplay[0]
+      ? bulletsDisplay[0].length > 110
+        ? `${bulletsDisplay[0].slice(0, 107)}…`
+        : bulletsDisplay[0]
+      : "") ||
+    chromeHeaderLine;
+  /** Avoid duplicating the same line as the top chrome strip under the main title. */
+  const showSubtitleBelowTitle = Boolean(subtitle && (!showChrome || subtitle.trim() !== chromeHeaderLine.trim()));
   const qualityScore =
     typeof slide.content.qualityScore === "number" && !Number.isNaN(slide.content.qualityScore)
       ? slide.content.qualityScore
@@ -211,6 +399,9 @@ export function GammaSlideRenderer({
   const floatingChart = Boolean(chart && chartSnapshotUrl);
   const chartInteractive = Boolean(onChartPlacementCommit);
   const generatedImageUrl = typeof slide.content.generatedImageUrl === "string" ? slide.content.generatedImageUrl : "";
+  const generatedImageOptions = Array.isArray(slide.content.generatedImageOptions)
+    ? (slide.content.generatedImageOptions as Array<{ imageUrl?: string }>)
+    : [];
   const displayImageUrl = useMemo(() => {
     if (!generatedImageUrl) return "";
     if (imageLoadFailed) {
@@ -219,6 +410,27 @@ export function GammaSlideRenderer({
     }
     return generatedImageUrl;
   }, [generatedImageUrl, imageLoadFailed, slide.id]);
+  const slideIconMeta = slide.content.slideIcon as { url?: string; id?: string } | undefined;
+  const slideIconUrlRaw =
+    typeof slideIconMeta?.url === "string" && /^https?:\/\//i.test(slideIconMeta.url.trim())
+      ? slideIconMeta.url.trim()
+      : "";
+  const slideIconUrlFromMeta =
+    slideIconUrlRaw ||
+    (typeof slideIconMeta?.id === "string" && slideIconMeta.id.trim()
+      ? iconifySvgUrl(slideIconMeta.id.trim())
+      : "");
+  /** Older payloads / streaming gaps: no usable slideIcon — default glyph so preview still shows a topic badge. */
+  const slideIconUrl =
+    slideIconUrlFromMeta || (slide.title?.trim() ? iconifySvgUrl("mdi:lightbulb") : "");
+  const showLayoutIcon = Boolean(slideIconUrl);
+  const cardImageUrls = useMemo(() => {
+    const urls = generatedImageOptions
+      .map((o) => (typeof o?.imageUrl === "string" ? o.imageUrl.trim() : ""))
+      .filter(Boolean);
+    if (!urls.length && displayImageUrl) return [displayImageUrl, displayImageUrl, displayImageUrl];
+    return urls.slice(0, 6);
+  }, [generatedImageOptions, displayImageUrl]);
   const splitTitleSizeClass =
     slide.title.length > 78
       ? "text-base sm:text-lg md:text-xl"
@@ -240,7 +452,7 @@ export function GammaSlideRenderer({
       ? { wordBreak: "break-word" as const }
       : { wordBreak: "break-word" as const, color: plainTitleColor };
 
-  const bodyPt = Math.min(22, Math.max(12, Math.round(g.fontSize * (streamLargePreview ? 1.14 : 1))));
+  const bodyPt = Math.min(24, Math.max(13, Math.round(g.fontSize * (streamLargePreview ? 1.16 : 1.02))));
   const derivedLineSpacing =
     lineSpacing != null
       ? Math.max(1.0, Math.min(2.2, lineSpacing))
@@ -250,8 +462,7 @@ export function GammaSlideRenderer({
           ? Math.max(1.0, Math.min(2.2, legacyLineHeightPx / (bodyPt * 1.333)))
           : 1.25;
   // Prevent user-selected large font sizes from making the title collide with bullets.
-  const titlePtCap =
-    (g.layoutPreset === "hero_split" || g.layoutPreset === "two_column" ? 34 : 28) + (streamLargePreview ? 4 : 0);
+  const titlePtCap = (layoutPreset === "hero_split" || layoutPreset === "two_column" ? 34 : 28) + (streamLargePreview ? 4 : 0);
   const titlePt = Math.min(titlePtCap, Math.max(bodyPt + 3, Math.round(bodyPt * 1.08)));
   const typoBody: CSSProperties = {
     fontFamily: g.fontFamily,
@@ -325,9 +536,57 @@ export function GammaSlideRenderer({
             {qualityScore.toFixed(1)}
           </span>
         ) : null}
-        {g.layoutPreset === "hero_split" || g.layoutPreset === "two_column" ? (
+        {showChrome && chromeHeaderLine ? (
           <div
-            className={`flex h-full min-h-0 w-full flex-row ${align} ${g.imagePlacement === "right" ? "flex-row-reverse" : ""}`}
+            className="pointer-events-none z-[4] shrink-0 border-b px-3 py-1.5 text-center text-[10px] font-medium leading-tight sm:px-4 sm:text-[11px]"
+            style={{
+              borderColor: hexToRgba(theme.accent, 0.22),
+              background: hexToRgba(cardBg, 0.88),
+              color: hexToRgba(theme.body, 0.82),
+            }}
+          >
+            <span className="line-clamp-2 sm:line-clamp-1">{renderWithEmphasis(chromeHeaderLine, emphasisWords)}</span>
+          </div>
+        ) : null}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {rawLayoutPreset === "lf_movie_series" ? (
+          <div className="relative min-h-0 flex-1 w-full overflow-hidden">
+            {generatedImageUrl ? (
+              <img
+                src={displayImageUrl}
+                alt="Cover background"
+                className="absolute inset-0 h-full w-full object-cover object-center"
+                onError={() => setImageLoadFailed(true)}
+              />
+            ) : (
+              <div
+                className="absolute inset-0"
+                style={{
+                  backgroundImage: `linear-gradient(145deg, ${hexToRgba(theme.accent, 0.35)}, ${hexToRgba(
+                    theme.titleGradientTo,
+                    0.15,
+                  )} 60%, transparent)`,
+                }}
+              />
+            )}
+            <div className="absolute inset-0 bg-black/35" />
+            <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-8 text-center">
+              <h2
+                className={`max-w-5xl text-[clamp(1.5rem,4vw,3.2rem)] font-semibold leading-tight text-white ${titleFontClass}`}
+                style={{ ...typoTitle }}
+              >
+                {renderWithEmphasis(slide.title, emphasisWords)}
+              </h2>
+              {showSubtitleBelowTitle ? (
+                <p className="mt-3 max-w-3xl text-sm font-medium text-white/85 sm:text-base">
+                  {renderWithEmphasis(subtitle, emphasisWords)}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : layoutPreset === "hero_split" || layoutPreset === "two_column" ? (
+          <div
+            className={`flex min-h-0 flex-1 w-full flex-row ${align} ${g.imagePlacement === "right" ? "flex-row-reverse" : ""}`}
           >
             {/* Visual column */}
             <div
@@ -383,9 +642,13 @@ export function GammaSlideRenderer({
 
             {/* Copy column: flex stack so title never overlaps bullets */}
             <div
-              className="flex min-h-0 min-w-0 flex-1 flex-col px-4 py-4 sm:px-6 sm:py-5"
+              className={[
+                "relative flex min-h-0 min-w-0 flex-1 flex-col px-4 py-4 sm:px-6 sm:py-5",
+                showLayoutIcon ? "pl-[3.25rem] sm:pl-14" : "",
+              ].join(" ")}
               style={{ background: hexToRgba(cardBg, 0.94) }}
             >
+              {showLayoutIcon ? <SlideTopicIcon url={slideIconUrl} accent={theme.accent} /> : null}
               {richEdit ? (
                 <RichTextBlock
                   runs={titleRuns}
@@ -413,7 +676,14 @@ export function GammaSlideRenderer({
                   {renderWithEmphasis(slide.title, emphasisWords)}
                 </h2>
               )}
-              {/* Hero split: omit subtitle + footer strip so bullets + chart have room (matches PPTX export). */}
+              {showSubtitleBelowTitle ? (
+                <p
+                  className="mt-1 line-clamp-2 shrink-0 text-[11px] font-medium leading-snug sm:text-xs"
+                  style={{ color: hexToRgba(theme.body, 0.78) }}
+                >
+                  {renderWithEmphasis(subtitle, emphasisWords)}
+                </p>
+              ) : null}
               <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1 [scrollbar-width:thin]">
                 <ul
                   className="flex flex-col text-left leading-snug sm:leading-relaxed"
@@ -461,7 +731,7 @@ export function GammaSlideRenderer({
                       <RichTextBlock
                         runs={bulletRuns?.[i]}
                         plain={b}
-                        className="min-w-0 text-[12px] sm:text-[13px]"
+                        className="min-w-0 text-[13px] sm:text-[14px]"
                         style={{ color: theme.body, ...typoBody, lineHeight: derivedLineSpacing, textAlign: bodyAlign as any }}
                         emphasisWords={bulletRuns?.[i]?.length ? [] : emphasisWords}
                         editable={richEdit}
@@ -474,122 +744,145 @@ export function GammaSlideRenderer({
               </div>
             </div>
           </div>
-        ) : g.layoutPreset === "three_cards" ? (
-          <div
-            className={`flex h-full min-h-0 flex-col ${align} px-4 py-5 sm:px-8 sm:py-6`}
-            style={{ background: hexToRgba(cardBg, 0.95) }}
-          >
-            <h2
-              className={`shrink-0 px-1 text-center text-lg font-semibold leading-tight sm:text-2xl ${titleClass} ${titleFontClass}`}
-              style={{ ...titleStyle, ...typoTitle }}
-            >
-              {renderWithEmphasis(slide.title, emphasisWords)}
-            </h2>
-            {subtitle ? (
-              <p
-                className="mx-auto mt-2 line-clamp-2 max-w-2xl text-center text-[11px] font-medium sm:text-xs"
-                style={{ color: hexToRgba(theme.body, 0.72) }}
+        ) : layoutPreset === "three_cards" ? (
+          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${align}`}>
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#050a14] via-[#0a1022] to-[#020308]" />
+            <div className="pointer-events-none absolute -left-[20%] top-[-10%] h-[55%] w-[75%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(34,211,238,0.14),transparent_68%)] blur-3xl" />
+            <div className="pointer-events-none absolute -right-[15%] bottom-[-5%] h-[50%] w-[60%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(168,85,247,0.11),transparent_62%)] blur-3xl" />
+            <div
+              className="pointer-events-none absolute inset-0 opacity-[0.04]"
+              style={{
+                backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E")`,
+              }}
+            />
+            <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_100px_rgba(0,0,0,0.55)]" />
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col px-6 pb-5 pt-7 sm:px-10 sm:pb-6 sm:pt-8 md:px-16 md:pt-10">
+              <h2
+                className={`mx-auto max-w-[95%] shrink-0 text-center text-[clamp(1.35rem,3.6vw,2.75rem)] font-semibold leading-[1.12] tracking-tight text-white ${titleClass} ${titleFontClass}`}
+                style={{ ...titleStyle, ...typoTitle }}
               >
-                {renderWithEmphasis(subtitle, emphasisWords)}
-              </p>
-            ) : null}
-            <div className="mt-4 grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
-              {[0, 1, 2].map((i) => {
-                // Cards should always show 3 strong cards; use the first 3 full bullets (not truncated display)
-                // and derive a body when the bullet isn't in "Title: body" form.
-                const line = bullets[i] ?? bullets[0] ?? "—";
-                const raw = String(line).trim();
-                const colonIdx = raw.indexOf(":");
-                const hasColon = colonIdx > 0 && colonIdx < raw.length - 2;
-                const titlePart = hasColon ? raw.slice(0, colonIdx).trim() : raw.slice(0, 46);
-                let bodyPart = hasColon ? raw.slice(colonIdx + 1).trim() : "";
-                if (!bodyPart) {
-                  // Fill body from the remainder of the bullet, or fall back to description/highlight.
-                  const remainder = raw.slice(titlePart.length).replace(/^[-—:]\s*/, "").trim();
-                  bodyPart = remainder || (typeof slide.content.description === "string" ? slide.content.description : "") || highlightLine || "";
-                }
-                bodyPart = bodyPart.trim();
-                return (
-                  <div
-                    key={i}
-                    className="flex min-h-0 flex-col rounded-xl border bg-black/10 p-3 shadow-inner sm:p-4"
-                    style={{
-                      borderColor: hexToRgba(theme.accent, 0.22),
-                      borderLeftWidth: 3,
-                      borderLeftColor: hexToRgba(theme.accent, 0.85),
-                    }}
-                  >
-                    <div className="line-clamp-2 text-xs font-semibold sm:text-sm" style={{ color: plainTitleColor }}>
-                      {renderWithEmphasis(titlePart, emphasisWords)}
+                {renderWithEmphasis(slide.title, emphasisWords)}
+              </h2>
+              <div className="mt-8 grid min-h-0 flex-1 grid-cols-12 gap-6 md:mt-10 md:gap-8">
+                {[0, 1, 2].map((i) => {
+                  const line = bullets[i] ?? bullets[0] ?? "—";
+                  const parsed = parseCardBulletLine(String(line), i);
+                  const img = parsed.imageUrl || cardImageUrls[i];
+                  const heading = (parsed.heading || "—").trim();
+                  let body =
+                    (parsed.body || "").trim() ||
+                    highlightLine ||
+                    (typeof slide.content.description === "string" ? slide.content.description : "") ||
+                    "";
+                  if (isGammaPlaceholderBody(body)) body = "";
+                  const showBody = Boolean(body);
+                  return (
+                    <div
+                      key={i}
+                      className="group gamma-premium-card-enter relative col-span-12 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-white/[0.06] px-5 py-7 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_14px_44px_rgba(0,0,0,0.42)] backdrop-blur-xl transition duration-300 ease-out sm:col-span-4 sm:px-6 sm:py-8 hover:z-[2] hover:scale-[1.02] hover:border-cyan-400/30 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_0_0_1px_rgba(34,211,238,0.12),0_20px_56px_rgba(0,0,0,0.5)]"
+                    >
+                      <div className="absolute left-0 top-0 h-[3px] w-full bg-gradient-to-r from-cyan-400/70 via-sky-400/50 to-fuchsia-500/60 opacity-90" />
+                      <div className="pointer-events-none absolute inset-0 rounded-2xl bg-gradient-to-br from-white/[0.06] via-transparent to-fuchsia-500/[0.04] opacity-80" />
+                      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-1">
+                        <div className="relative mb-5 flex h-[4.5rem] w-[4.5rem] shrink-0 items-center justify-center rounded-full border border-cyan-400/25 bg-gradient-to-br from-white/[0.08] to-white/[0.02] shadow-[0_0_28px_rgba(34,211,238,0.22),inset_0_1px_0_rgba(255,255,255,0.12)] transition duration-300 group-hover:scale-105 group-hover:shadow-[0_0_36px_rgba(34,211,238,0.38)]">
+                          {img ? (
+                            <img src={img} alt="" className="h-full w-full rounded-full object-cover object-center" />
+                          ) : (
+                            <span className="transition duration-300 group-hover:scale-110">
+                              <CardGlyphIcon name={parsed.iconKey} fallbackIdx={i} />
+                            </span>
+                          )}
+                        </div>
+                        <h3
+                          className={`line-clamp-3 max-w-[17rem] text-pretty text-[clamp(1.05rem,2.1vw,1.45rem)] font-semibold leading-snug text-white ${titleFontClass}`}
+                        >
+                          {renderWithEmphasis(heading, emphasisWords)}
+                        </h3>
+                        {showBody ? (
+                          <>
+                            <div className="mx-auto my-3 h-px w-12 bg-gradient-to-r from-transparent via-white/25 to-transparent" />
+                            <p className="line-clamp-4 max-w-[18rem] text-pretty text-left text-[0.875rem] leading-relaxed text-slate-400 sm:text-[0.9375rem]">
+                              {renderWithEmphasis(body, emphasisWords)}
+                            </p>
+                          </>
+                        ) : null}
+                      </div>
                     </div>
-                    <div className="mt-2 line-clamp-6 text-[11px] leading-relaxed sm:text-xs" style={{ color: theme.body }}>
-                      {renderWithEmphasis(bodyPart || "—", emphasisWords)}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-            {highlightLine ? (
-              <p
-                className="mt-3 line-clamp-3 shrink-0 text-center text-[11px] font-semibold leading-snug sm:text-xs"
-                style={{ color: theme.keyMuted ?? hexToRgba(theme.body, 0.88) }}
-              >
-                {renderWithEmphasis(highlightLine, emphasisWords)}
-              </p>
-            ) : null}
           </div>
-        ) : g.layoutPreset === "stats_split" ? (
-          <div
-            className={`flex h-full min-h-0 flex-col ${align} px-6 py-6 sm:px-8 sm:py-8`}
-            style={{ background: hexToRgba(cardBg, 0.95) }}
-          >
-            <h2
-              className={`mb-4 line-clamp-3 shrink-0 text-center text-lg font-semibold leading-tight sm:mb-6 sm:text-2xl ${titleClass} ${titleFontClass}`}
-              style={{ ...titleStyle, ...typoTitle }}
-            >
-              {renderWithEmphasis(slide.title, emphasisWords)}
-            </h2>
-            {subtitle ? (
-              <p
-                className="-mt-2 mb-4 line-clamp-2 text-center text-[11px] font-medium sm:text-xs"
-                style={{ color: hexToRgba(theme.body, 0.72) }}
+        ) : layoutPreset === "stats_split" ? (
+          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${align}`}>
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#050a14] via-[#0a1022] to-[#020308]" />
+            <div className="pointer-events-none absolute -left-[18%] top-[-8%] h-[52%] w-[70%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(34,211,238,0.15),transparent_65%)] blur-3xl" />
+            <div className="pointer-events-none absolute -right-[12%] bottom-[-8%] h-[48%] w-[58%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(236,72,153,0.09),transparent_60%)] blur-3xl" />
+            <div
+              className="pointer-events-none absolute inset-0 opacity-[0.035]"
+              style={{
+                backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E")`,
+              }}
+            />
+            <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_100px_rgba(0,0,0,0.55)]" />
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col px-6 pb-5 pt-7 sm:px-10 sm:pb-6 sm:pt-8 md:px-16 md:pt-10">
+              <h2
+                className={`mx-auto mb-8 max-w-[95%] shrink-0 text-center text-[clamp(1.35rem,3.6vw,2.75rem)] font-semibold leading-[1.12] tracking-tight text-white sm:mb-10 ${titleClass} ${titleFontClass}`}
+                style={{ ...titleStyle, ...typoTitle }}
               >
-                {renderWithEmphasis(subtitle, emphasisWords)}
-              </p>
-            ) : null}
-            <div className="grid min-h-0 flex-1 grid-cols-2 gap-4 sm:gap-8">
-              {[0, 1].map((i) => {
-                const rawLine = bulletsDisplay[i] ?? "—";
-                const statMatch = rawLine.match(/^(\d+%?)\s+(.+)/);
-                const big = statMatch ? statMatch[1] : rawLine.slice(0, 8);
-                const label = statMatch ? statMatch[2] : rawLine.slice(8) || "Metric";
-                return (
-                  <div key={i} className="flex min-h-0 flex-col items-center justify-center text-center">
-                    <div className="text-2xl font-black tracking-tight sm:text-4xl md:text-5xl" style={{ color: plainTitleColor }}>
-                      {big}
+                {renderWithEmphasis(slide.title, emphasisWords)}
+              </h2>
+              <div className="grid min-h-0 flex-1 grid-cols-12 gap-6 md:gap-8">
+                {[0, 1, 2].map((i) => {
+                  const rawLine = bullets[i] ?? bulletsDisplay[i] ?? "—";
+                  const fb =
+                    (typeof slide.content.description === "string" ? slide.content.description : "") ||
+                    highlightLine ||
+                    "";
+                  const { big, label, body } = parseStatBulletLine(String(rawLine), fb);
+                  let sub = (body || "").trim() || (fb || "").trim();
+                  if (isGammaPlaceholderBody(sub)) sub = "";
+                  const showSub = Boolean(sub);
+                  return (
+                    <div
+                      key={i}
+                      className="group gamma-premium-card-enter relative col-span-12 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-white/[0.06] px-5 py-7 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_14px_44px_rgba(0,0,0,0.42)] backdrop-blur-xl transition duration-300 ease-out sm:col-span-4 sm:px-6 sm:py-8 hover:z-[2] hover:scale-[1.02] hover:border-cyan-400/28 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_0_0_1px_rgba(34,211,238,0.12),0_20px_56px_rgba(0,0,0,0.5)]"
+                    >
+                      <div className="absolute left-0 top-0 h-[3px] w-full bg-gradient-to-r from-cyan-400/75 via-sky-400/45 to-fuchsia-500/55" />
+                      <div className="pointer-events-none absolute -left-2 -top-4 select-none font-bold tabular-nums leading-none text-transparent opacity-[0.14] sm:-left-1 sm:-top-6">
+                        <span className="bg-gradient-to-br from-cyan-200/90 via-sky-300/80 to-fuchsia-400/70 bg-clip-text text-[4.5rem] sm:text-[5.5rem]">{big}</span>
+                      </div>
+                      <div className="relative z-10 pt-2">
+                        <p
+                          className={`text-pretty text-[clamp(1.05rem,2.2vw,1.5rem)] font-semibold leading-snug text-white ${titleFontClass}`}
+                        >
+                          {renderWithEmphasis(label, emphasisWords)}
+                        </p>
+                        {showSub ? (
+                          <>
+                            <div className="my-4 h-px w-full max-w-[14rem] bg-gradient-to-r from-cyan-400/35 via-white/15 to-transparent" />
+                            <p className="line-clamp-4 text-pretty text-[0.875rem] leading-relaxed text-slate-400 sm:text-[0.9375rem]">
+                              {renderWithEmphasis(sub, emphasisWords)}
+                            </p>
+                          </>
+                        ) : null}
+                      </div>
                     </div>
-                    <div className="mt-2 line-clamp-4 text-xs font-semibold sm:text-sm" style={{ color: theme.body }}>
-                      {renderWithEmphasis(label, emphasisWords)}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-            {highlightLine ? (
-              <p
-                className="mt-6 line-clamp-4 shrink-0 text-center text-xs font-semibold leading-relaxed sm:text-sm"
-                style={{ color: theme.keyMuted ?? hexToRgba(theme.body, 0.92) }}
-              >
-                {renderWithEmphasis(highlightLine, emphasisWords)}
-              </p>
-            ) : null}
           </div>
         ) : bullets.length === 0 &&
           (slide.content as { layoutType?: string }).layoutType === "section_break" ? (
           <div
-            className="flex h-full min-h-0 flex-col items-center justify-center px-8 py-10"
+            className={[
+              "relative flex min-h-0 flex-1 flex-col items-center justify-center px-8 py-10",
+              showLayoutIcon ? "pt-14 sm:pt-16" : "",
+            ].join(" ")}
             style={{ background: hexToRgba(cardBg, 0.95) }}
           >
+            {showLayoutIcon ? <SlideTopicIcon url={slideIconUrl} accent={theme.accent} position="tc" /> : null}
             <h2
               className={`max-w-[95%] text-center text-2xl font-semibold leading-tight sm:text-4xl ${titleClass} ${titleFontClass}`}
               style={{ ...titleStyle, ...typoTitle }}
@@ -601,17 +894,16 @@ export function GammaSlideRenderer({
                 {renderWithEmphasis(subtitle, emphasisWords)}
               </p>
             ) : null}
-            {highlightLine ? (
-              <p className="mt-6 max-w-xl text-center text-sm font-semibold" style={{ color: theme.keyMuted ?? hexToRgba(theme.body, 0.88) }}>
-                {renderWithEmphasis(highlightLine, emphasisWords)}
-              </p>
-            ) : null}
           </div>
         ) : (
           <div
-            className={`flex h-full min-h-0 flex-col px-5 py-6 sm:px-10 sm:py-8 ${align}`}
+            className={[
+              `relative flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-6 sm:px-10 sm:py-8 ${align}`,
+              showLayoutIcon ? "pt-14 sm:pt-16" : "",
+            ].join(" ")}
             style={{ background: hexToRgba(cardBg, 0.95) }}
           >
+            {showLayoutIcon ? <SlideTopicIcon url={slideIconUrl} accent={theme.accent} position="tc" /> : null}
             {richEdit ? (
               <RichTextBlock
                 runs={titleRuns}
@@ -635,7 +927,7 @@ export function GammaSlideRenderer({
                 style={{ ...titleStyle, ...typoTitle }}
                 emphasisWords={emphasisWords}
               />
-            ) : (
+              ) : (
               <h2
                 className={`${
                   g.textPrimary ? "line-clamp-4" : "line-clamp-3"
@@ -645,9 +937,18 @@ export function GammaSlideRenderer({
                 {renderWithEmphasis(slide.title, emphasisWords)}
               </h2>
             )}
+            {showSubtitleBelowTitle ? (
+              <p
+                className="mx-auto mt-2 max-w-4xl shrink-0 text-center text-xs font-medium leading-snug sm:text-sm"
+                style={{ color: hexToRgba(theme.body, 0.78) }}
+              >
+                {renderWithEmphasis(subtitle, emphasisWords)}
+              </p>
+            ) : null}
             <div
               className={[
-                "mx-auto mt-5 min-h-0 w-full flex-1 overflow-y-auto px-1 [scrollbar-width:thin]",
+                "mx-auto min-h-0 w-full flex-1 overflow-y-auto px-1 [scrollbar-width:thin]",
+                showSubtitleBelowTitle ? "mt-4" : "mt-5",
                 streamLargePreview ? "max-w-none" : "max-w-5xl",
               ].join(" ")}
             >
@@ -682,7 +983,7 @@ export function GammaSlideRenderer({
                   : hashOf(`${slide.title}|${highlightLine}`) % 2 === 0;
                 return (
                   <div
-                    className={`grid h-full min-h-0 items-stretch gap-4 sm:gap-5 ${hasImage ? "grid-cols-[minmax(0,34%)_minmax(0,1fr)]" : "grid-cols-1"}`}
+                    className={`grid min-h-0 items-stretch gap-4 sm:gap-5 ${hasImage ? "grid-cols-[minmax(0,34%)_minmax(0,1fr)]" : "grid-cols-1"}`}
                   >
                     {hasImage && imageOnLeft ? (
                       <div className="group/image relative min-h-36 w-full sm:min-h-40">
@@ -804,19 +1105,21 @@ export function GammaSlideRenderer({
                 );
               })()}
             </div>
-            {highlightLine ? (
-              <div
-                className="mx-auto mt-4 line-clamp-4 max-w-2xl shrink-0 rounded-xl border bg-black/15 px-4 py-3 text-center text-xs font-semibold leading-snug sm:mt-6 sm:text-sm"
-                style={{
-                  borderColor: hexToRgba(theme.accent, 0.35),
-                  color: theme.keyMuted ?? hexToRgba(theme.body, 0.95),
-                }}
-              >
-                {renderWithEmphasis(highlightLine, emphasisWords)}
-              </div>
-            ) : null}
           </div>
         )}
+        </div>
+        {showChrome && chromeFooterLine ? (
+          <div
+            className="pointer-events-none z-20 shrink-0 border-t px-3 py-1.5 text-center text-[10px] font-semibold leading-tight sm:px-4 sm:text-[11px]"
+            style={{
+              borderColor: hexToRgba(theme.accent, 0.25),
+              background: hexToRgba(cardBg, 0.9),
+              color: theme.keyMuted ?? hexToRgba(theme.body, 0.92),
+            }}
+          >
+            <span className="line-clamp-3 sm:line-clamp-2 md:line-clamp-1">{renderWithEmphasis(chromeFooterLine, emphasisWords)}</span>
+          </div>
+        ) : null}
         {floatingChart && chart ? (
           <SlideChartOverlay
             slideId={slide.id}

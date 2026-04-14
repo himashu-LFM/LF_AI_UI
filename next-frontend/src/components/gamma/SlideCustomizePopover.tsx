@@ -53,7 +53,16 @@ const ALIGN_OPTIONS = [
   { value: "right", label: "Right" },
 ] as const;
 
-const PRESETS: { id: GammaLayoutPreset; label: string; icon: string }[] = [
+const LF_PRESETS: { id: GammaLayoutPreset; label: string; icon: string }[] = [
+  { id: "lf_movie_series", label: "Movie / Series", icon: "🎬" },
+  { id: "lf_executive_summary", label: "Executive Summary", icon: "🧾" },
+  { id: "lf_views_volume", label: "Views Volume", icon: "📈" },
+  { id: "lf_competitive_benchmarking", label: "Compititive Benchmarking", icon: "🏁" },
+  { id: "lf_top_conversation_themes", label: "Top Conversation Themes", icon: "💬" },
+  { id: "lf_consumer", label: "Consumer", icon: "🗣️" },
+];
+
+const GENERIC_PRESETS: { id: GammaLayoutPreset; label: string; icon: string }[] = [
   { id: "title_bullets", label: "Title", icon: "▭" },
   { id: "hero_split", label: "Split", icon: "◧" },
   { id: "two_column", label: "2-col", icon: "▥" },
@@ -66,9 +75,10 @@ type Props = {
   onClose: () => void;
   style: GammaSlideStyle;
   onApply: (next: GammaSlideStyle) => void;
+  lfMode?: boolean;
 };
 
-export function SlideCustomizePopover({ open, onClose, style, onApply }: Props) {
+export function SlideCustomizePopover({ open, onClose, style, onApply, lfMode = false }: Props) {
   if (!open) return null;
 
   const preset = style.layoutPreset ?? DEFAULT_GAMMA_STYLE.layoutPreset;
@@ -79,6 +89,7 @@ export function SlideCustomizePopover({ open, onClose, style, onApply }: Props) 
   const paraAfter = typeof style.paraSpaceAfterPt === "number" ? style.paraSpaceAfterPt : 8;
   const textAlign = style.textAlign ?? "left";
   const bulletMarker = style.bulletMarker ?? "circle";
+  const presets = lfMode ? LF_PRESETS : GENERIC_PRESETS;
 
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto p-4 sm:pt-24">
@@ -97,21 +108,22 @@ export function SlideCustomizePopover({ open, onClose, style, onApply }: Props) 
 
         <div className="mt-4">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Layout</div>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {PRESETS.map((p) => (
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {presets.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 title={p.label}
                 onClick={() => onApply({ ...style, layoutPreset: p.id })}
                 className={[
-                  "flex h-10 w-10 items-center justify-center rounded-xl border text-sm transition",
+                  "flex min-h-12 items-center gap-2 rounded-xl border px-2 py-2 text-left text-xs transition",
                   preset === p.id
                     ? "border-amber-400/80 bg-amber-400/15 text-amber-100"
                     : "border-white/10 bg-black/30 text-zinc-300 hover:border-white/25",
                 ].join(" ")}
               >
-                {p.icon}
+                <span className="text-sm">{p.icon}</span>
+                <span className="line-clamp-2 leading-tight">{p.label}</span>
               </button>
             ))}
           </div>
@@ -216,7 +228,7 @@ export function SlideCustomizePopover({ open, onClose, style, onApply }: Props) 
             <span className="text-xs text-zinc-400">Alignment</span>
             <select
               value={textAlign}
-              onChange={(e) => onApply({ ...style, textAlign: e.target.value as any })}
+              onChange={(e) => onApply({ ...style, textAlign: e.target.value as "left" | "center" | "right" })}
               className="mt-1 w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2 text-sm text-zinc-100"
               style={{ colorScheme: "dark" }}
             >
@@ -232,7 +244,7 @@ export function SlideCustomizePopover({ open, onClose, style, onApply }: Props) 
             <span className="text-xs text-zinc-400">Bullet icon</span>
             <select
               value={bulletMarker}
-              onChange={(e) => onApply({ ...style, bulletMarker: e.target.value as any })}
+              onChange={(e) => onApply({ ...style, bulletMarker: e.target.value as "circle" | "square" | "check" | "arrow" })}
               className="mt-1 w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2 text-sm text-zinc-100"
               style={{ colorScheme: "dark" }}
             >

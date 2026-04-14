@@ -8,7 +8,13 @@ export type GammaLayoutPreset =
   | "two_column" /** Same as legacy two_column */
   | "three_cards" /** Three bordered “cards” with accent rail */
   | "title_bullets" /** Centered hero title + stacked bullets */
-  | "stats_split"; /** Big stat numbers + footer line */
+  | "stats_split" /** Big stat numbers + footer line */
+  | "lf_movie_series"
+  | "lf_executive_summary"
+  | "lf_views_volume"
+  | "lf_competitive_benchmarking"
+  | "lf_top_conversation_themes"
+  | "lf_consumer";
 
 export type GammaContentAlign = "top" | "center" | "bottom";
 export type GammaCardWidth = "M" | "L";

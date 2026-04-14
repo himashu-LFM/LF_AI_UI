@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { LogoHeader } from "./LogoHeader";
 import { GammaSlideRenderer } from "./gamma/GammaSlideRenderer";
+import { FMOSSlideRenderer } from "@/components/gamma/FMOSSlideRenderer";
 import { SlideCustomizePopover } from "./gamma/SlideCustomizePopover";
 import { AISlideEditor } from "./ai-editor/AISlideEditor";
 import { getMergedGammaStyle } from "@/lib/gammaDefaults";
@@ -11,21 +12,26 @@ import type { GammaSlideStyle } from "@/lib/gammaTypes";
 import {
   ApiError,
   createPresentation,
+  fetchTemplatesCatalog,
+  generateTemplatePresentation,
   generatePresentation,
   getJob,
   getPresentation,
   listUserPresentations,
   updateSlide,
+  uploadUserPptxTemplate,
   type PresentationSummary,
+  type UserPptxTemplateMeta,
 } from "@/lib/api";
 import { ShareExportModal } from "@/components/share/ShareExportModal";
 import type { ApiPresentation, ApiSlide, ApiJob, ChartPlacement, SlideContent } from "@/lib/types";
-import { TEMPLATE_CARDS } from "@/lib/templates";
+import { TEMPLATE_CARDS, type TemplateCard } from "@/lib/templates";
 import { AntigravityBg } from "./AntigravityBg";
 import { clearStoredUser, getStoredUser, type StoredUser } from "@/lib/auth";
 import { UsernameGateModal } from "@/components/auth/UsernameGateModal";
 import { useToast } from "@/components/common/ToastProvider";
 import { StreamingViewer } from "@/components/streaming/StreamingViewer";
+import { PromptEnhancerPanel } from "@/components/prompt-enhancer/PromptEnhancerPanel";
 import { useTheme } from "@/context/ThemeContext";
 import { ChartRenderer, type ChartPayload } from "@/components/charts/ChartRenderer";
 import {
@@ -46,6 +52,7 @@ import {
   getDefaultChartPlacementForSlide,
   normalizeChartPlacement,
 } from "@/lib/chartPlacement";
+import { presentationDisplayTitle } from "@/lib/presentationTitle";
 
 type View = "home" | "generating" | "editor";
 
@@ -87,21 +94,6 @@ const CARD_COUNT_OPTIONS: Array<{ value: number; tier?: "PLUS" | "PRO" | "ULTRA"
   { value: 40 },
   { value: 50 },
   { value: 75 }
-];
-
-const SAMPLE_PROMPT_POOL = [
-  "Lecture about frogs for inquisitive second graders",
-  "Conducting market analysis and providing strategic recommendations for business growth",
-  "Seminar on the future of artificial intelligence in healthcare",
-  "Creating a marketing campaign for a non-profit organization",
-  "How to land your first internship",
-  "Editing and refining creative projects such as videos or artwork",
-  "Climate adaptation strategy for coastal cities by 2035",
-  "Beginner guide to personal finance for college students",
-  "Roadmap for launching a SaaS product in 90 days",
-  "Future of electric mobility and charging infrastructure",
-  "Cybersecurity awareness training for remote teams",
-  "How storytelling improves product design and user adoption",
 ];
 
 const CHART_SAMPLE_DATASETS: Array<{ label: string; text: string }> = [
@@ -206,18 +198,28 @@ export function LfAiApp({
   const [user, setUser] = useState<User | null>(null);
 
   const [cardsCount, setCardsCount] = useState(4);
-  const [templateName, setTemplateName] = useState<string>(TEMPLATE_CARDS[0]?.key ?? "gammaDefault");
+  const [templateName, setTemplateName] = useState<string>("gammaDefault");
+  const isFmosTemplate = templateName.toLowerCase() === "fmos";
+
+  /** FMOS is a fixed 6-slide native template — keep card count aligned with backend. */
+  useEffect(() => {
+    if (isFmosTemplate) setCardsCount(6);
+  }, [isFmosTemplate]);
+  const [userPptxTemplates, setUserPptxTemplates] = useState<UserPptxTemplateMeta[]>([]);
+  const [templateUploading, setTemplateUploading] = useState(false);
+  const [templateListRefreshing, setTemplateListRefreshing] = useState(false);
   const [language, setLanguage] = useState("English (US)");
   const [themePickerOpen, setThemePickerOpen] = useState(false);
 
   const [prompt, setPrompt] = useState("");
-  const [samplePrompts, setSamplePrompts] = useState<string[]>(() => SAMPLE_PROMPT_POOL.slice(0, 6));
+  const [advancedEnhanceOpen, setAdvancedEnhanceOpen] = useState(false);
   const [fileExtracting, setFileExtracting] = useState(false);
   const [uploadDragActive, setUploadDragActive] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<any>(null);
   const [speechSupported, setSpeechSupported] = useState(false);
   const [listening, setListening] = useState(false);
+  const pptxTemplateInputRef = useRef<HTMLInputElement | null>(null);
   const [chartPrompt, setChartPrompt] = useState("");
   const [chartFile, setChartFile] = useState<File | null>(null);
   const [chartGenerating, setChartGenerating] = useState(false);
@@ -290,9 +292,53 @@ export function LfAiApp({
   const [openedFromRoute, setOpenedFromRoute] = useState(false);
 
   const slides = presentation?.slides ?? [];
+  /** Match export / deck-preview PNG order. */
+  const orderedSlides = useMemo(() => {
+    const list = [...slides];
+    list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    return list;
+  }, [slides]);
+
+  const [deckPreviewUrls, setDeckPreviewUrls] = useState<string[] | null>(null);
+  const [deckPreviewLoading, setDeckPreviewLoading] = useState(false);
+  const [deckPreviewError, setDeckPreviewError] = useState<string | null>(null);
+  /** User-uploaded .pptx template key (`pptx:...`) — built-in theme keys are unchanged. */
+  const editorUsesUserPptxTemplate = useMemo(() => {
+    const n = presentation?.templateName ?? presentation?.templateKey ?? "";
+    return typeof n === "string" && n.startsWith("pptx:");
+  }, [presentation?.templateName, presentation?.templateKey]);
+  /** Deck preview uses rasterized export (same as download) for user PPTX and FMOS native layouts. */
+  const deckUsesExportRasterPreview = useMemo(() => {
+    const n = presentation?.templateName ?? presentation?.templateKey ?? "";
+    if (typeof n !== "string") return false;
+    return n.startsWith("pptx:") || n.toLowerCase() === "fmos";
+  }, [presentation?.templateName, presentation?.templateKey]);
+  const isFmosDeck = useMemo(() => {
+    const n = presentation?.templateName ?? presentation?.templateKey ?? "";
+    return typeof n === "string" && n.toLowerCase() === "fmos";
+  }, [presentation?.templateName, presentation?.templateKey]);
+  /** Faithful PNG preview when export rasterization is available (user PPTX or FMOS). */
+  const faithfulPreviewActive = useMemo(() => {
+    if (!deckUsesExportRasterPreview) return false;
+    if (!deckPreviewUrls?.length || deckPreviewError) return false;
+    return deckPreviewUrls.length === orderedSlides.length;
+  }, [deckUsesExportRasterPreview, deckPreviewUrls, deckPreviewError, orderedSlides.length]);
+
+  const allTemplateCards = useMemo((): TemplateCard[] => {
+    const builtIn: TemplateCard[] = TEMPLATE_CARDS.map((t) => ({ ...t, kind: t.kind ?? "theme" }));
+    const pptxPreview = TEMPLATE_CARDS.find((x) => x.key === "gammaDefault")?.theme ?? TEMPLATE_CARDS[0].theme;
+    const pptx: TemplateCard[] = userPptxTemplates.map((u) => ({
+      key: u.key,
+      displayName: u.displayName,
+      kind: "pptx",
+      theme: pptxPreview,
+    }));
+    return [...builtIn, ...pptx];
+  }, [userPptxTemplates]);
+
   const selectedTemplate = useMemo(
-    () => TEMPLATE_CARDS.find((t) => t.key === templateName) ?? TEMPLATE_CARDS[0],
-    [templateName],
+    () => allTemplateCards.find((t) => t.key === templateName) ?? allTemplateCards[0],
+    [templateName, allTemplateCards],
   );
   const selectedSlide = useMemo(() => {
     if (!selectedSlideId) return null;
@@ -441,6 +487,28 @@ export function LfAiApp({
     setAppReady(true);
   }, []);
 
+  const refreshUserPptxTemplates = useCallback(async () => {
+    const data = await fetchTemplatesCatalog();
+    setUserPptxTemplates(data.userPptxTemplates ?? []);
+  }, []);
+
+  useEffect(() => {
+    if (!appReady) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const data = await fetchTemplatesCatalog();
+        if (cancelled) return;
+        setUserPptxTemplates(data.userPptxTemplates ?? []);
+      } catch {
+        /* ignore: older backend or offline */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [appReady]);
+
   const refreshDeckList = useCallback(async () => {
     if (!user) return;
     const { presentations } = await listUserPresentations(user.userId);
@@ -470,6 +538,80 @@ export function LfAiApp({
 
   const fetchDeckRef = useRef(fetchDeck);
   fetchDeckRef.current = fetchDeck;
+
+  const loadDeckPreview = useCallback(
+    async (force?: boolean) => {
+      const presId = presentation?.id;
+      if (!presId) return;
+      const tpl = presentation?.templateName ?? presentation?.templateKey ?? "";
+      if (typeof tpl !== "string" || (!tpl.startsWith("pptx:") && tpl.toLowerCase() !== "fmos")) return;
+      setDeckPreviewLoading(true);
+      setDeckPreviewError(null);
+      try {
+        const u = `/api/deck-preview/${encodeURIComponent(presId)}/manifest${force ? "?force=1" : ""}`;
+        const res = await fetch(u, { cache: "no-store" });
+        const text = await res.text();
+        let json: { slides?: unknown; detail?: unknown; error?: string } = {};
+        try {
+          json = text ? (JSON.parse(text) as typeof json) : {};
+        } catch {
+          throw new Error(text.slice(0, 200) || `Request failed (${res.status})`);
+        }
+        if (!res.ok) {
+          const msg =
+            typeof json.detail === "string"
+              ? json.detail
+              : typeof json.error === "string"
+                ? json.error
+                : `Request failed (${res.status})`;
+          throw new Error(msg);
+        }
+        const n = Array.isArray(json.slides) ? json.slides.length : 0;
+        if (n === 0) throw new Error("No preview images returned");
+        const urls: string[] = [];
+        for (let i = 0; i < n; i += 1) {
+          urls.push(`/api/deck-preview/${encodeURIComponent(presId)}/slide/${i}`);
+        }
+        setDeckPreviewUrls(urls);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setDeckPreviewError(msg);
+        setDeckPreviewUrls(null);
+      } finally {
+        setDeckPreviewLoading(false);
+      }
+    },
+    [presentation?.id, presentation?.templateName, presentation?.templateKey],
+  );
+
+  /** Single stable signature so this effect's dependency array length never changes (avoids React HMR errors). */
+  const deckPreviewTrigger = useMemo(
+    () =>
+      [
+        view,
+        presentation?.id ?? "",
+        presentation?.slides?.length ?? 0,
+        presentation?.templateName ?? "",
+        presentation?.templateKey ?? "",
+      ].join("\u001f"),
+    [view, presentation?.id, presentation?.slides?.length, presentation?.templateName, presentation?.templateKey],
+  );
+
+  useEffect(() => {
+    if (view !== "editor" || !presentation?.id || !presentation.slides?.length) {
+      setDeckPreviewUrls(null);
+      setDeckPreviewError(null);
+      return;
+    }
+    const name = presentation.templateName ?? presentation.templateKey ?? "";
+    if (typeof name !== "string" || (!name.startsWith("pptx:") && name.toLowerCase() !== "fmos")) {
+      setDeckPreviewUrls(null);
+      setDeckPreviewError(null);
+      setDeckPreviewLoading(false);
+      return;
+    }
+    void loadDeckPreview(false);
+  }, [deckPreviewTrigger, loadDeckPreview]);
 
   function parseShareBlocked(e: unknown): { code: string; message: string } | null {
     if (!(e instanceof ApiError) || e.status !== 403) return null;
@@ -779,16 +921,21 @@ export function LfAiApp({
   /** Match theme picker to the template stored for this deck (same template export uses). */
   useEffect(() => {
     if (!presentation) return;
-    let name = presentation.template?.name ?? presentation.templateKey ?? null;
-    if (!name || !TEMPLATE_CARDS.some((t) => t.key === name)) {
+    let name =
+      presentation.templateName ?? presentation.template?.name ?? presentation.templateKey ?? null;
+    const isKnown = (k: string) =>
+      TEMPLATE_CARDS.some((t) => t.key === k) ||
+      userPptxTemplates.some((u) => u.key === k) ||
+      k.startsWith("pptx:");
+    if (!name || !isKnown(name)) {
       try {
         const s = sessionStorage.getItem(`lf_deck_tpl_${presentation.id}`);
-        if (s && TEMPLATE_CARDS.some((t) => t.key === s)) name = s;
+        if (s && isKnown(s)) name = s;
       } catch {
         /* ignore */
       }
     }
-    if (name && TEMPLATE_CARDS.some((t) => t.key === name)) {
+    if (name && isKnown(name)) {
       setTemplateName(name);
       try {
         sessionStorage.removeItem(`lf_deck_tpl_${presentation.id}`);
@@ -797,7 +944,7 @@ export function LfAiApp({
       }
     }
     // Never force-reset to gammaDefault here — that overwrote the user's theme when templateId was missing.
-  }, [presentation?.id]);
+  }, [presentation?.id, presentation?.templateName, userPptxTemplates]);
 
   useEffect(() => {
     setAiUndoStack([]);
@@ -824,7 +971,7 @@ export function LfAiApp({
     return () => document.removeEventListener("mousedown", onDoc);
   }, [exportMenuOpen]);
 
-  const generatingTitle = presentation?.title ?? "Untitled Deck";
+  const generatingTitle = presentationDisplayTitle(presentation?.title ?? "Untitled Deck");
 
   function handleBackHome() {
     // Route semantics: if we're on `/preview/[id]`, navigate to `/home` so refreshing
@@ -868,7 +1015,29 @@ export function LfAiApp({
   }
 
   async function runClassicGeneration(promptText: string) {
-    const slideCountTarget = toSupportedSlideCount(cardsCount);
+    if (templateName === "lfTemplate") {
+      const out = await generateTemplatePresentation({
+        prompt: promptText,
+        userId: user!.userId,
+      });
+      const pid = String(out.presentation_id || "").trim();
+      if (!pid) throw new Error("Template generation did not return presentation_id");
+      const p = await fetchDeck(pid);
+      setPresentation(p.presentation);
+      setSelectedSlideId(p.presentation.slides[0]?.id ?? null);
+      setView("editor");
+      setResumeOnLoad(false);
+      await refreshDeckList();
+      pushToast({
+        variant: "success",
+        title: "LF Template deck ready",
+        message: presentationDisplayTitle(p.presentation.title),
+      });
+      return;
+    }
+
+    const slideCountTarget =
+      templateName.toLowerCase() === "fmos" ? 6 : toSupportedSlideCount(cardsCount);
     const created = await createPresentation({
       userId: user!.userId,
       prompt: promptText,
@@ -899,7 +1068,7 @@ export function LfAiApp({
     setView("editor");
     setResumeOnLoad(false);
     await refreshDeckList();
-    pushToast({ variant: "success", title: "Presentation ready", message: p.presentation.title });
+    pushToast({ variant: "success", title: "Presentation ready", message: presentationDisplayTitle(p.presentation.title) });
   }
 
   async function handleGenerateWithPrompt(promptText: string) {
@@ -916,8 +1085,9 @@ export function LfAiApp({
     lastGenerationPromptRef.current = safePrompt;
 
     setPptStarting(true);
-    const slideCountTarget = toSupportedSlideCount(cardsCount);
-    if (slideCountTarget !== cardsCount) {
+    const slideCountTarget =
+      templateName.toLowerCase() === "fmos" ? 6 : toSupportedSlideCount(cardsCount);
+    if (slideCountTarget !== cardsCount && templateName.toLowerCase() !== "fmos") {
       pushToast({
         variant: "info",
         title: "Slide count adjusted",
@@ -955,6 +1125,15 @@ export function LfAiApp({
     pushToast({ variant: "info", title: "Generating deck…", message: "Creating outline, slides, and layout." });
 
     try {
+      if (templateName === "lfTemplate") {
+        await runClassicGeneration(safePrompt);
+        return;
+      }
+      // FMOS is a fixed 6-slide native template; backend `generate_presentation` must run the FMOS path (not streaming).
+      if (templateName.toLowerCase() === "fmos") {
+        await runClassicGeneration(safePrompt);
+        return;
+      }
       if (typeof window !== "undefined" && "EventSource" in window) {
         setStreamRequest({
           userId: user.userId,
@@ -981,15 +1160,6 @@ export function LfAiApp({
 
   async function handleGenerate() {
     return handleGenerateWithPrompt(prompt);
-  }
-
-  function shuffleSamplePrompts() {
-    const shuffled = [...SAMPLE_PROMPT_POOL]
-      .map((value) => ({ value, sort: Math.random() }))
-      .sort((a, b) => a.sort - b.sort)
-      .map((x) => x.value)
-      .slice(0, 6);
-    setSamplePrompts(shuffled);
   }
 
   async function handleSourceFileUpload(file: File) {
@@ -1340,21 +1510,20 @@ export function LfAiApp({
     );
     if (targets.length === 0) return;
 
-    const byId = new Map<string, HTMLElement>();
-    document.querySelectorAll("[data-slide-chart-export]").forEach((n) => {
-      const id = n.getAttribute("data-slide-chart-export");
-      if (id && n instanceof HTMLElement) byId.set(id, n);
-    });
+    const tpl = pres.templateName ?? pres.templateKey ?? "";
+    const isUserPptx = typeof tpl === "string" && tpl.startsWith("pptx:");
+    const cycleSelection =
+      isUserPptx &&
+      faithfulPreviewActive &&
+      deckPreviewUrls?.length === pres.slides.length;
 
-    const previewById = new Map<string, HTMLElement>();
-    document.querySelectorAll("[data-slide-preview-id]").forEach((n) => {
-      const id = n.getAttribute("data-slide-preview-id");
-      if (id && n instanceof HTMLElement) previewById.set(id, n);
-    });
-
-    for (const s of targets) {
+    const runOne = async (
+      s: ApiSlide,
+      byId: Map<string, HTMLElement>,
+      previewById: Map<string, HTMLElement>,
+    ) => {
       const el = byId.get(s.id);
-      if (!el) continue;
+      if (!el) return;
       const slideCard = previewById.get(s.id);
       slideCard?.scrollIntoView({ block: "center", inline: "nearest" });
       await new Promise((r) => setTimeout(r, 120));
@@ -1366,10 +1535,10 @@ export function LfAiApp({
         await new Promise((r) => setTimeout(r, 200));
         svgReady = await waitForChartSvgInElement(el, 4000);
       }
-      if (!svgReady) continue;
+      if (!svgReady) return;
       try {
         const url = (await chartElementToPngDataUrl(el, { maxSidePx: 2048 })).trim();
-        if (!url.startsWith("data:image/png")) continue;
+        if (!url.startsWith("data:image/png")) return;
         await updateSlide({
           slideId: s.id,
           content: {
@@ -1380,6 +1549,46 @@ export function LfAiApp({
       } catch {
         /* keep existing snapshot */
       }
+    };
+
+    if (!cycleSelection) {
+      const byId = new Map<string, HTMLElement>();
+      document.querySelectorAll("[data-slide-chart-export]").forEach((n) => {
+        const id = n.getAttribute("data-slide-chart-export");
+        if (id && n instanceof HTMLElement) byId.set(id, n);
+      });
+      const previewById = new Map<string, HTMLElement>();
+      document.querySelectorAll("[data-slide-preview-id]").forEach((n) => {
+        const id = n.getAttribute("data-slide-preview-id");
+        if (id && n instanceof HTMLElement) previewById.set(id, n);
+      });
+      for (const s of targets) {
+        await runOne(s, byId, previewById);
+      }
+      return;
+    }
+
+    const prevSel = selectedSlideId;
+    try {
+      for (const s of targets) {
+        setSelectedSlideId(s.id);
+        await new Promise((r) => setTimeout(r, 200));
+        await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+
+        const byId = new Map<string, HTMLElement>();
+        document.querySelectorAll("[data-slide-chart-export]").forEach((n) => {
+          const id = n.getAttribute("data-slide-chart-export");
+          if (id && n instanceof HTMLElement) byId.set(id, n);
+        });
+        const previewById = new Map<string, HTMLElement>();
+        document.querySelectorAll("[data-slide-preview-id]").forEach((n) => {
+          const id = n.getAttribute("data-slide-preview-id");
+          if (id && n instanceof HTMLElement) previewById.set(id, n);
+        });
+        await runOne(s, byId, previewById);
+      }
+    } finally {
+      if (prevSel) setSelectedSlideId(prevSel);
     }
   }
 
@@ -1784,14 +1993,53 @@ export function LfAiApp({
           isDark ? "from-black via-black to-black" : "from-white via-sky-50 to-slate-100",
         ].join(" ")}
       />
-      <LogoHeader
-        userDisplayName={`@${user.username}`}
-        userEmail={user.email}
-        onSignOut={handleSignOut}
-      />
+      {view === "home" ? (
+        <nav className="fixed top-0 z-50 w-full border-b border-white/10 bg-slate-950/45 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.8)]">
+          <div className="mx-auto flex w-full max-w-[1920px] items-center justify-between px-6 py-3 lg:px-10">
+            <div className="flex items-center gap-10">
+              <span className="text-2xl font-black tracking-tight text-yellow-400">NOVA AI</span>
+              <div className="hidden items-center gap-7 md:flex">
+                <button
+                  type="button"
+                  onClick={() => router.push("/profile")}
+                  className="text-sm font-medium text-slate-400 transition-colors hover:text-white"
+                >
+                  Dashboard
+                </button>
+                <button type="button" className="border-b-2 border-yellow-400 pb-1 text-sm font-medium text-yellow-400">
+                  Home
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => router.push("/profile")}
+                aria-label="Open profile page"
+                className="hidden h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-white/10 text-xs font-bold text-zinc-200 transition hover:border-yellow-300/50 hover:text-yellow-200 sm:flex"
+              >
+                {String(user?.name || user?.username || "U").slice(0, 1).toUpperCase()}
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="rounded-full bg-[#fed74c] px-6 py-2 text-sm font-bold text-[#2b2200] shadow-[0_0_20px_rgba(254,215,76,0.3)] hover:brightness-105"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </nav>
+      ) : (
+        <LogoHeader
+          userDisplayName={`@${user.username}`}
+          userEmail={user.email}
+          onSignOut={handleSignOut}
+        />
+      )}
 
       {view === "home" ? (
-        <main className="mx-auto max-w-[1600px] px-3 pb-8 sm:px-4 lg:px-5">
+        <main className="mx-auto max-w-[1920px] px-4 pb-10 pt-24 sm:px-6 lg:px-10">
           <div className="flex gap-0 lg:gap-3">
             {/* ChatGPT-style left rail: saved decks (collapsible on lg+) */}
             {decksPanelVisible ? (
@@ -1833,10 +2081,12 @@ export function LfAiApp({
                       <button
                         type="button"
                         onClick={() => router.push(`/preview/${d.id}`)}
-                        aria-label={d.title}
+                        aria-label={presentationDisplayTitle(d.title)}
                         className="min-w-0 flex-1 rounded-xl px-2.5 py-2.5 text-left"
                       >
-                        <div className={`truncate text-sm font-semibold text-zinc-100 group-hover:text-[#FACC15]`}>{d.title}</div>
+                        <div className={`truncate text-sm font-semibold text-zinc-100 group-hover:text-[#FACC15]`}>
+                          {presentationDisplayTitle(d.title)}
+                        </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-zinc-500">
                           <span>
                             {d.slideCount} slide{d.slideCount === 1 ? "" : "s"}
@@ -1853,7 +2103,7 @@ export function LfAiApp({
                         type="button"
                         onClick={() => router.push(`/preview/${d.id}`)}
                         title="Open deck"
-                        aria-label={`Open deck: ${d.title}`}
+                        aria-label={`Open deck: ${presentationDisplayTitle(d.title)}`}
                         className="flex shrink-0 items-center justify-center self-stretch rounded-xl px-2 text-zinc-500 transition hover:bg-black/40 hover:text-[#FACC15]"
                       >
                         <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
@@ -1865,7 +2115,7 @@ export function LfAiApp({
                         role="tooltip"
                         className="pointer-events-none invisible absolute left-0 top-full z-[100] mt-1 w-max max-w-[min(92vw,320px)] rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-1.5 text-left text-xs font-medium leading-snug text-white shadow-[0_8px_24px_rgba(0,0,0,0.65)] opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 whitespace-normal break-words"
                       >
-                        {d.title}
+                        {presentationDisplayTitle(d.title)}
                       </div>
                     </div>
                   ))
@@ -1885,22 +2135,26 @@ export function LfAiApp({
               </div>
             )}
 
-            <div className="min-w-0 flex-1 rounded-3xl border border-[#1F2937] bg-[#111827]/90 backdrop-blur-xl shadow-[0_30px_90px_rgba(0,0,0,0.45)]">
-              <div className="p-6 sm:p-10">
+            <div className="min-w-0 flex-1 rounded-3xl border border-[#46484c]/40 bg-[#111417]/60 backdrop-blur-2xl shadow-[0_30px_90px_rgba(0,0,0,0.55)]">
+              <div className="p-6 sm:p-8">
                 <div className="flex flex-col gap-7 xl:flex-row xl:items-start xl:justify-between">
                   <section className="flex-1 min-w-0">
-                  <div className={`flex items-center gap-2 text-sm ${textSecondary}`}>
-                    <span className={`font-semibold text-yellow-300`}>LF AI</span>
-                    <span className={`text-cyan-400`}>•</span>
-                    <span className="text-yellow-300">AI-powered PPT Generator</span>
+                  <div className="inline-flex items-center gap-2 rounded-full border border-[#46484c]/40 bg-[#22262b]/40 px-4 py-1.5">
+                    <span className="h-2 w-2 rounded-full bg-[#00e3fd] shadow-[0_0_10px_rgba(0,227,253,0.8)]" />
+                    <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">Powered by NOVA AI</span>
                   </div>
 
-                  <h1 className={`mt-3 text-3xl font-black tracking-tight text-yellow-500 sm:text-4xl`}>
-                    Create Premium Presentations
+                  <h1 className="mt-5 text-4xl font-black leading-[0.95] tracking-tight text-[#f8f9fe] sm:text-6xl">
+                    Create{" "}
+                    <span className="bg-gradient-to-r from-[#fed74c] to-[#bf9d09] bg-clip-text text-transparent">
+                      Premium
+                    </span>{" "}
+                    Presentations
                   </h1>
 
-                  <p className={`mt-3 max-w-xl ${textSecondary}`}>
-                    Describe your idea. LF AI generates a structured outline, editable slide content, and export-ready design.
+                  <p className="mt-4 max-w-2xl text-base leading-relaxed text-[#a9abb0]">
+                    Orchestrate your vision with ethereal precision. Leverage our advanced engine to transform prompts
+                    into cinematic slide decks.
                   </p>
 
                   {/* Mobile / tablet: compact deck strip (left rail is lg+) */}
@@ -1916,16 +2170,16 @@ export function LfAiApp({
                             <button
                               type="button"
                               onClick={() => router.push(`/preview/${d.id}`)}
-                              aria-label={d.title}
+                              aria-label={presentationDisplayTitle(d.title)}
                               className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-zinc-200"
                             >
-                              {d.title}
+                              {presentationDisplayTitle(d.title)}
                             </button>
                             <button
                               type="button"
                               onClick={() => router.push(`/preview/${d.id}`)}
                               title="Open deck"
-                              aria-label={`Open deck: ${d.title}`}
+                              aria-label={`Open deck: ${presentationDisplayTitle(d.title)}`}
                               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 hover:bg-black/40 hover:text-[#FACC15]"
                             >
                               <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
@@ -1937,7 +2191,7 @@ export function LfAiApp({
                               role="tooltip"
                               className="pointer-events-none invisible absolute left-0 bottom-full z-[100] mb-1 w-max max-w-[min(92vw,320px)] rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-1.5 text-left text-xs font-medium leading-snug text-white shadow-[0_8px_24px_rgba(0,0,0,0.65)] opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 whitespace-normal break-words"
                             >
-                              {d.title}
+                              {presentationDisplayTitle(d.title)}
                             </div>
                           </div>
                         ))}
@@ -1945,38 +2199,47 @@ export function LfAiApp({
                     </div>
                   ) : null}
 
-                  <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div
                       className={[
-                        "rounded-2xl border p-3",
-                        isDark ? "border-[#1F2937] bg-[#0B0F1A]/70" : "border-black/10 bg-white/70",
+                        "rounded-2xl border p-4",
+                        isDark ? "border-[#46484c]/30 bg-[#22262b]/35" : "border-black/10 bg-white/70",
                       ].join(" ")}
                     >
-                      <div className={`text-xs font-semibold ${textLabel}`}>Cards</div>
+                      <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">Deck Length</div>
+                      {isFmosTemplate ? (
+                        <p className={`mt-1 text-[11px] leading-snug ${textMuted}`}>
+                          FMOS uses a fixed <span className="font-semibold text-[#F6CB04]">6 slides</span> (Film &amp;
+                          Trailer Report).
+                        </p>
+                      ) : null}
                       <select
                         className={[
                           "mt-2 w-full rounded-xl border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-yellow-400/60",
+                          isFmosTemplate ? "cursor-not-allowed opacity-90" : "",
                           isDark
                             ? "border-[#1F2937] bg-[#0B0F1A] text-zinc-100"
                             : "border-black/10 bg-white text-zinc-900",
                         ].join(" ")}
-                        value={cardsCount}
+                        value={isFmosTemplate ? 6 : cardsCount}
+                        disabled={isFmosTemplate}
+                        aria-disabled={isFmosTemplate}
                         onChange={(e) => setCardsCount(Number(e.target.value))}
                       >
                         {CARD_COUNT_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
-                            {opt.value} cards{opt.tier ? ` (${opt.tier})` : ""}
+                            {opt.value} Slides{opt.tier ? ` (${opt.tier})` : ""}
                           </option>
                         ))}
                       </select>
                     </div>
                     <div
                       className={[
-                        "rounded-2xl border p-3",
-                        isDark ? "border-[#1F2937] bg-[#0B0F1A]/70" : "border-black/10 bg-white/70",
+                        "rounded-2xl border p-4",
+                        isDark ? "border-[#46484c]/30 bg-[#22262b]/35" : "border-black/10 bg-white/70",
                       ].join(" ")}
                     >
-                      <div className={`text-xs font-semibold ${textLabel}`}>Language</div>
+                      <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">Generation Language</div>
                       <select
                         className={[
                           "mt-2 w-full rounded-xl border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-yellow-400/60",
@@ -1996,11 +2259,11 @@ export function LfAiApp({
                     </div>
                   </div>
 
-                  <div className="mt-6">
+                  <div className="mt-7">
                     <div className="flex items-center justify-between">
                       <div>
-                        <div className={`text-sm font-semibold ${isDark ? "text-zinc-200" : "text-zinc-800"}`}>Theme</div>
-                        <div className={`text-xs ${textMuted}`}>Pick one template before generating</div>
+                        <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">Visual Architecture</div>
+                        <div className="text-xs text-[#a9abb0]">Pick one template before generating</div>
                       </div>
                       <div className="hidden sm:block text-xs font-semibold text-[#FACC15]">
                         Selected: {selectedTemplate?.displayName}
@@ -2069,7 +2332,7 @@ export function LfAiApp({
 
                         <div className="p-5">
                           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                            {TEMPLATE_CARDS.map((t) => {
+                            {allTemplateCards.map((t) => {
                               const radiusPx = Math.round((t.theme.card.radius ?? 0.4) * 24);
                               const isActive = t.key === templateName;
                               return (
@@ -2078,6 +2341,7 @@ export function LfAiApp({
                                   type="button"
                                   onClick={() => {
                                     setTemplateName(t.key);
+                                    if (t.key.toLowerCase() === "fmos") setCardsCount(6);
                                     setThemePickerOpen(false);
                                   }}
                                   className={[
@@ -2097,6 +2361,17 @@ export function LfAiApp({
                                         "radial-gradient(circle at 20% 10%, rgba(255,255,255,0.9), rgba(255,255,255,0) 55%), radial-gradient(circle at 70% 70%, rgba(0,0,0,0.25), rgba(0,0,0,0) 55%)",
                                     }}
                                   />
+
+                                  {t.kind === "pptx" ? (
+                                    <div className="absolute left-2 top-2 z-10 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white ring-1 ring-white/25">
+                                      PPTX
+                                    </div>
+                                  ) : null}
+                                  {t.kind === "fmos" ? (
+                                    <div className="absolute left-2 top-2 z-10 rounded-full bg-[#F6CB04]/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-black ring-1 ring-black/20">
+                                      FMOS
+                                    </div>
+                                  ) : null}
 
                                   <div className="relative" style={{ borderRadius: radiusPx }}>
                                     <div
@@ -2132,6 +2407,12 @@ export function LfAiApp({
                                     </div>
                                   </div>
 
+                                  <div className="mt-2 pr-8">
+                                    <div className="truncate text-base font-medium leading-tight text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]">
+                                      {t.displayName}
+                                    </div>
+                                  </div>
+
                                   <div className="absolute top-2 right-2">
                                     <div
                                       className={[
@@ -2149,6 +2430,92 @@ export function LfAiApp({
                             })}
                           </div>
 
+                          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+                            <input
+                              ref={pptxTemplateInputRef}
+                              type="file"
+                              accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = "";
+                                if (!f) return;
+                                setTemplateUploading(true);
+                                setError(null);
+                                try {
+                                  const meta = await uploadUserPptxTemplate(f);
+                                  setUserPptxTemplates((prev) => {
+                                    const rest = prev.filter((x) => x.key !== meta.key);
+                                    return [...rest, meta];
+                                  });
+                                  setTemplateName(meta.key);
+                                  pushToast({
+                                    variant: "success",
+                                    title: "Template uploaded",
+                                    message: meta.displayName,
+                                  });
+                                  setThemePickerOpen(false);
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : String(err));
+                                } finally {
+                                  setTemplateUploading(false);
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={templateUploading || templateListRefreshing}
+                              onClick={() => pptxTemplateInputRef.current?.click()}
+                              className={[
+                                "rounded-2xl border px-4 py-2 text-sm font-bold transition",
+                                templateUploading || templateListRefreshing
+                                  ? "cursor-not-allowed opacity-60"
+                                  : "hover:brightness-110",
+                                isDark
+                                  ? "border-[#FACC15]/40 bg-[#0B0F1A] text-[#FACC15]"
+                                  : "border-black/15 bg-white text-zinc-900",
+                              ].join(" ")}
+                            >
+                              {templateUploading ? "Uploading…" : "Upload .pptx template"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={templateUploading || templateListRefreshing}
+                              onClick={async () => {
+                                setTemplateListRefreshing(true);
+                                setError(null);
+                                try {
+                                  await refreshUserPptxTemplates();
+                                  pushToast({
+                                    variant: "success",
+                                    title: "Templates refreshed",
+                                    message: "PPTX list reloaded from the server.",
+                                  });
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : String(err));
+                                } finally {
+                                  setTemplateListRefreshing(false);
+                                }
+                              }}
+                              className={[
+                                "rounded-2xl border px-4 py-2 text-sm font-bold transition",
+                                templateUploading || templateListRefreshing
+                                  ? "cursor-not-allowed opacity-60"
+                                  : "hover:brightness-110",
+                                isDark
+                                  ? "border-[#1F2937] bg-[#0B0F1A] text-zinc-200 hover:border-[#FACC15]/35"
+                                  : "border-black/15 bg-zinc-50 text-zinc-800 hover:bg-zinc-100",
+                              ].join(" ")}
+                            >
+                              {templateListRefreshing ? "Refreshing…" : "Refresh PPTX list"}
+                            </button>
+                            <div className={`text-xs ${textMuted} max-w-xl`}>
+                              In the editor, the deck shows export-accurate slide images when LibreOffice + PyMuPDF are
+                              available; otherwise you get the interactive layout editor. Downloaded PPTX always matches
+                              your template. If you add files directly to the server folder, click Refresh PPTX list.
+                            </div>
+                          </div>
+
                           <div className={`mt-5 text-xs ${textMuted}`}>
                             Tip: you can change the template only before generating.
                           </div>
@@ -2157,136 +2524,128 @@ export function LfAiApp({
                     </div>
                   ) : null}
 
-                  <div className="mt-6">
+                  <div className="mt-7">
                     <div className="flex items-center justify-between">
-                      <label className={`text-sm font-semibold ${textLabel}`}>Describe what you want to make</label>
-                      <div className="text-xs font-semibold text-[#FACC15]">Yellow + Black theme</div>
+                      <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">Presentation Intent</label>
+                      <div className="text-xs font-semibold text-[#FACC15]">NOVA cinematic mode</div>
                     </div>
                     <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-3">
                       <div className="relative lg:col-span-2">
-                        <textarea
-                          value={prompt}
-                          onChange={(e) => setPrompt(e.target.value)}
-                          placeholder='Example: "Create a presentation on AI in Healthcare for hospital administrators"'
+                        <div
                           className={[
-                            "min-h-[140px] w-full resize-none rounded-3xl border px-5 py-4 pr-14 text-sm outline-none focus:ring-2 focus:ring-yellow-400/60",
-                            isDark ? "border-[#1F2937] bg-[#0B0F1A] text-zinc-100" : "border-black/10 bg-white text-zinc-900",
+                            "relative min-h-[140px] w-full rounded-3xl border",
+                            isDark ? "border-[#1F2937] bg-[#0B0F1A]" : "border-black/10 bg-white",
                           ].join(" ")}
-                        />
-                        <button
-                          type="button"
-                          onClick={toggleVoiceInput}
-                          disabled={!speechSupported}
-                          className={[
-                            "absolute bottom-3 right-3 inline-flex h-10 w-10 items-center justify-center rounded-2xl border transition",
-                            listening
-                              ? "border-[#FACC15]/70 bg-[#FACC15]/15 text-[#FACC15]"
-                              : "border-[#1F2937] bg-black/35 text-zinc-200 hover:border-[#FACC15]/45 hover:text-[#FACC15]",
-                            !speechSupported ? "opacity-50 cursor-not-allowed" : "",
-                          ].join(" ")}
-                          aria-pressed={listening}
-                          aria-label={speechSupported ? (listening ? "Stop voice input" : "Start voice input") : "Voice input not supported"}
-                          title={speechSupported ? (listening ? "Stop voice input" : "Start voice input") : "Voice input not supported"}
                         >
-                          {listening ? (
-                            <span className="h-3 w-3 rounded-sm bg-[#FACC15]" aria-hidden />
-                          ) : (
-                            <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
-                              <path
-                                fill="currentColor"
-                                d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h2a1 1 0 1 1 0 2H9a1 1 0 1 1 0-2h2v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0z"
-                              />
-                            </svg>
-                          )}
-                        </button>
+                          <textarea
+                            value={prompt}
+                            onChange={(e) => setPrompt(e.target.value)}
+                            placeholder="Describe the soul of your presentation... (e.g., A strategic vision for a sustainable energy startup in 2025)"
+                            className={[
+                              "min-h-[140px] w-full resize-none rounded-3xl bg-transparent px-5 py-4 pb-16 pr-40 text-sm outline-none focus:ring-2 focus:ring-yellow-400/60",
+                              isDark ? "text-zinc-100" : "text-zinc-900",
+                            ].join(" ")}
+                          />
+                          <div className="absolute bottom-3 right-3 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setAdvancedEnhanceOpen(true)}
+                              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-2xl border border-[#1F2937] bg-black/35 px-3 text-[11px] font-semibold text-zinc-200 transition hover:border-[#FACC15]/50 hover:text-[#FACC15]"
+                              aria-label="Enhance prompt"
+                              title="Enhance Prompt"
+                            >
+                              <span aria-hidden>✨</span>
+                              <span>Enhance Prompt</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={toggleVoiceInput}
+                              disabled={!speechSupported}
+                              className={[
+                                "inline-flex h-10 w-10 items-center justify-center rounded-2xl border transition",
+                                listening
+                                  ? "border-[#FACC15]/70 bg-[#FACC15]/15 text-[#FACC15]"
+                                  : "border-[#1F2937] bg-black/35 text-zinc-200 hover:border-[#FACC15]/45 hover:text-[#FACC15]",
+                                !speechSupported ? "opacity-50 cursor-not-allowed" : "",
+                              ].join(" ")}
+                              aria-pressed={listening}
+                              aria-label={speechSupported ? (listening ? "Stop voice input" : "Start voice input") : "Voice input not supported"}
+                              title={speechSupported ? (listening ? "Stop voice input" : "Start voice input") : "Voice input not supported"}
+                            >
+                              {listening ? (
+                                <span className="h-3 w-3 rounded-sm bg-[#FACC15]" aria-hidden />
+                              ) : (
+                                <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
+                                  <path
+                                    fill="currentColor"
+                                    d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h2a1 1 0 1 1 0 2H9a1 1 0 1 1 0-2h2v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0z"
+                                  />
+                                </svg>
+                              )}
+                            </button>
+                          </div>
+                        </div>
                         {listening ? (
                           <div className="pointer-events-none absolute bottom-3 right-3 h-10 w-10 animate-pulse rounded-2xl ring-2 ring-[#FACC15]/30" />
                         ) : null}
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={fileExtracting}
-                        onClick={() => uploadInputRef.current?.click()}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setUploadDragActive(true);
-                        }}
-                        onDragLeave={(e) => {
-                          e.preventDefault();
-                          setUploadDragActive(false);
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          setUploadDragActive(false);
-                          const f = e.dataTransfer.files?.[0];
-                          if (f) void handleSourceFileUpload(f);
-                        }}
-                        className={[
-                          "relative flex min-h-[140px] w-full flex-col items-center justify-center rounded-3xl border px-4 py-4 text-center transition-all duration-200",
-                          uploadDragActive
-                            ? "border-[#FACC15] bg-[#FACC15]/10"
-                            : "border-[#1F2937] bg-[#0B0F1A]/70 hover:border-[#FACC15]/45 hover:bg-black/70",
-                          "disabled:cursor-not-allowed disabled:opacity-60",
-                        ].join(" ")}
-                      >
-                        <input
-                          ref={uploadInputRef}
-                          type="file"
-                          className="hidden"
-                          accept=".pptx,.pdf,.txt,.docx,.md,.markdown,.ppt,.doc"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
+                      <div>
+                        {/* <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">External Intelligence</div> */}
+                        <button
+                          type="button"
+                          disabled={fileExtracting}
+                          onClick={() => uploadInputRef.current?.click()}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setUploadDragActive(true);
+                          }}
+                          onDragLeave={(e) => {
+                            e.preventDefault();
+                            setUploadDragActive(false);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setUploadDragActive(false);
+                            const f = e.dataTransfer.files?.[0];
                             if (f) void handleSourceFileUpload(f);
                           }}
-                        />
-                        <svg viewBox="0 0 24 24" className="h-8 w-8 text-[#FACC15]" aria-hidden="true">
-                          <path
-                            fill="currentColor"
-                            d="M11 3a1 1 0 0 1 2 0v7.59l2.3-2.3a1 1 0 1 1 1.4 1.42l-4 3.98a1 1 0 0 1-1.4 0l-4-3.98a1 1 0 1 1 1.4-1.42l2.3 2.3V3zM4 15a1 1 0 0 1 1 1v2a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2a1 1 0 1 1 2 0v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-2a1 1 0 0 1 1-1z"
-                          />
-                        </svg>
-                        <div className="mt-2 text-sm font-bold text-zinc-100">
-                          {fileExtracting ? "Uploading..." : "Upload Source File"}
-                        </div>
-                        <div className="mt-1 text-[11px] text-zinc-400">
-                          Drop here or click • PPTX, PDF, TXT, DOCX, MD
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="mt-5">
-                    <div className="flex items-center justify-between">
-                      <div className="text-sm font-semibold text-zinc-200">Example prompts</div>
-                      <button
-                        type="button"
-                        onClick={shuffleSamplePrompts}
-                        className="rounded-full border border-[#1F2937] bg-[#0B0F1A]/70 px-4 py-1.5 text-xs font-semibold text-zinc-200 hover:border-[#FACC15]/50 hover:text-[#FACC15]"
-                      >
-                        Shuffle
-                      </button>
-                    </div>
-                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                      {samplePrompts.map((ex) => (
-                        <button
-                          key={ex}
-                          type="button"
-                          onClick={() => setPrompt(ex)}
                           className={[
-                            "rounded-xl border px-3 py-3 text-left text-sm transition-all duration-200 hover:-translate-y-0.5",
-                            isDark
-                              ? "border-[#1F2937] bg-[#0B0F1A]/70 text-zinc-200 hover:border-[#FACC15]/45 hover:bg-black/70"
-                              : "border-black/10 bg-white/80 text-zinc-700 hover:bg-white",
+                            "relative flex min-h-[140px] w-full flex-col items-center justify-center rounded-3xl border px-4 py-4 text-center transition-all duration-200",
+                            uploadDragActive
+                              ? "border-[#FACC15] bg-[#FACC15]/10"
+                              : "border-[#1F2937] bg-[#0B0F1A]/70 hover:border-[#FACC15]/45 hover:bg-black/70",
+                            "disabled:cursor-not-allowed disabled:opacity-60",
                           ].join(" ")}
                         >
-                          {ex}
+                          <input
+                            ref={uploadInputRef}
+                            type="file"
+                            className="hidden"
+                            accept=".pptx,.pdf,.txt,.docx,.md,.markdown,.ppt,.doc"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void handleSourceFileUpload(f);
+                            }}
+                          />
+                          <svg viewBox="0 0 24 24" className="h-8 w-8 text-[#FACC15]" aria-hidden="true">
+                            <path
+                              fill="currentColor"
+                              d="M11 3a1 1 0 0 1 2 0v7.59l2.3-2.3a1 1 0 1 1 1.4 1.42l-4 3.98a1 1 0 0 1-1.4 0l-4-3.98a1 1 0 1 1 1.4-1.42l2.3 2.3V3zM4 15a1 1 0 0 1 1 1v2a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2a1 1 0 1 1 2 0v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-2a1 1 0 0 1 1-1z"
+                            />
+                          </svg>
+                          <div className="mt-2 text-sm font-bold text-zinc-100">
+                            {fileExtracting ? "Uploading..." : "Upload Source File"}
+                          </div>
+                          <div className="mt-1 text-[11px] text-zinc-400">
+                            Drop here or click • PPTX, PDF, TXT, DOCX, MD
+                          </div>
                         </button>
-                      ))}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="text-xs text-[#9CA3AF]">
                       Signed in as{" "}
                       <span className={`font-semibold ${textPrimary}`}>{user?.email ?? "—"}</span>
@@ -2295,7 +2654,7 @@ export function LfAiApp({
                     <button
                       onClick={handleGenerate}
                       disabled={!prompt.trim() || !user || pptStarting}
-                      className="rounded-2xl bg-gradient-to-r from-yellow-300 via-yellow-200 to-yellow-400 px-7 py-3 text-sm font-bold text-black shadow-[0_18px_45px_rgba(246,196,69,0.35)] hover:brightness-105 hover:-translate-y-0.5 active:scale-[0.99] disabled:opacity-60"
+                      className="w-full rounded-2xl bg-gradient-to-r from-[#fed74c] to-[#bf9d09] px-7 py-5 text-base font-black uppercase tracking-[0.12em] text-[#2b2200] shadow-[0_20px_50px_rgba(254,215,76,0.35)] hover:brightness-105 hover:-translate-y-0.5 active:scale-[0.99] disabled:opacity-60 sm:w-auto"
                     >
                       <span className="inline-flex items-center justify-center gap-2">
                         {pptStarting ? (
@@ -2304,7 +2663,7 @@ export function LfAiApp({
                             Starting…
                           </>
                         ) : (
-                          "Generate"
+                          "Generate Presentation"
                         )}
                       </span>
                     </button>
@@ -2317,21 +2676,21 @@ export function LfAiApp({
                   ) : null}
                 </section>
 
-                <aside className="flex w-full shrink-0 flex-col gap-4 xl:w-96">
-                  <div className="rounded-3xl border border-[#1F2937] bg-[#111827]/80 p-5">
+                <aside className="flex w-full shrink-0 flex-col gap-4 xl:w-[420px]">
+                  <div className="rounded-3xl border border-[#46484c]/35 bg-[#111417]/60 p-6">
                     <div className="flex items-center gap-2">
                       <div className="h-2.5 w-2.5 rounded-full bg-zinc-200" />
-                      <div className={`text-sm font-bold text-yellow-300`}>How it works</div>
+                      <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">Orchestration Process</div>
                     </div>
-                    <div className={`mt-4 space-y-3 text-sm ${textSecondary}`}>
+                    <div className="mt-5 space-y-4 text-sm text-[#a9abb0]">
                       <div>
-                        <span className={`font-bold ${textPrimary}`}>1.</span> Outline from your prompt
+                        <span className="font-bold text-[#f8f9fe]">01.</span> Strategic Outline
                       </div>
                       <div>
-                        <span className={`font-bold ${textPrimary}`}>2.</span> Slide content + notes
+                        <span className="font-bold text-[#f8f9fe]">02.</span> Slide Synthesis
                       </div>
                       <div>
-                        <span className={`font-bold ${textPrimary}`}>3.</span> Layout hints & export
+                        <span className="font-bold text-[#f8f9fe]">03.</span> Layout Orchestration
                       </div>
                       <div className={`pt-2 text-xs ${textMuted}`}>
                         MVP: slides are editable and export as PPTX.
@@ -2339,11 +2698,11 @@ export function LfAiApp({
                     </div>
                   </div>
 
-                  <div className="rounded-3xl border border-[#1F2937] bg-[#0B0F1A]/70 p-4">
+                  <div className="rounded-3xl border border-[#46484c]/35 bg-[#111417]/60 p-5">
                     <div className="flex items-center justify-between gap-3">
                       <div>
-                        <div className="text-sm font-bold text-yellow-300">Generate Chart</div>
-                        <div className="mt-1 text-[11px] text-zinc-400">Prompt, Excel (.xlsx), csv or txt</div>
+                        <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#a9abb0]">Visual Intelligence</div>
+                        <div className="mt-1 text-[11px] text-zinc-400">Chart data / prompt</div>
                       </div>
                       <div className="hidden text-[10px] font-semibold uppercase tracking-wide text-yellow-300 sm:block">
                         AI chart mode
@@ -2482,6 +2841,15 @@ export function LfAiApp({
             </div>
           </div>
           </div>
+          {/* <footer className="mt-12 flex flex-col items-center justify-center gap-3 py-10">
+            <div className="flex gap-6">
+              {["Privacy", "Terms", "API", "Support"].map((item) => (
+                <button key={item} type="button" className="text-xs uppercase tracking-[0.18em] text-slate-600 hover:text-yellow-400">
+                  {item}
+                </button>
+              ))}
+            </div>
+          </footer> */}
         </main>
       ) : null}
 
@@ -2533,7 +2901,7 @@ export function LfAiApp({
                     setView("editor");
                     setResumeOnLoad(false);
                     await refreshDeckList();
-                    pushToast({ variant: "success", title: "Presentation ready", message: p.presentation.title });
+                    pushToast({ variant: "success", title: "Presentation ready", message: presentationDisplayTitle(p.presentation.title) });
                   }}
                   onOpenDraft={(presentationId) => {
                     void handleOpenDeck(presentationId);
@@ -2627,7 +2995,7 @@ export function LfAiApp({
                         <div className="min-w-0">
                           <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Slides</div>
                           <p className="mt-1 text-[11px] leading-snug text-zinc-500">
-                            Jump to a slide · {slides.length} total
+                            Jump to a slide · {orderedSlides.length} total
                           </p>
                         </div>
                         <button
@@ -2641,7 +3009,7 @@ export function LfAiApp({
                       </div>
                     </div>
                     <div className="flex-1 overflow-y-auto p-3 min-h-0 max-h-[min(52vh,400px)] lg:max-h-[calc(100vh-120px)] space-y-1.5">
-                      {slides.map((s, idx) => {
+                      {orderedSlides.map((s, idx) => {
                         const active = s.id === selectedSlideId;
                         return (
                           <button
@@ -2661,7 +3029,7 @@ export function LfAiApp({
                             <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-zinc-500">
                               <span className={active ? "font-bold text-[#FACC15]/90" : "font-semibold"}>#{idx + 1}</span>
                               <span className="shrink-0 tabular-nums">
-                                {idx + 1} / {slides.length}
+                                {idx + 1} / {orderedSlides.length}
                               </span>
                             </div>
                           </button>
@@ -2692,15 +3060,34 @@ export function LfAiApp({
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                           Deck preview
                         </div>
-                        <div className="mt-2 truncate text-xl font-black leading-tight text-zinc-100">{presentation.title}</div>
-                        <div className="mt-1 text-xs text-zinc-500">Full-deck preview (Gamma-style) — review before exporting.</div>
+                        <div className="mt-2 truncate text-xl font-black leading-tight text-zinc-100">
+                          {presentationDisplayTitle(presentation.title)}
+                        </div>
+                        <div className="mt-1 text-xs text-zinc-500">
+                          {deckUsesExportRasterPreview && deckPreviewLoading && !deckPreviewUrls?.length
+                            ? "Rendering export-accurate slide images (same pipeline as download)…"
+                            : faithfulPreviewActive
+                              ? isFmosDeck
+                                ? "FMOS layout (6 slides) — matches your PowerPoint export."
+                                : "Faithful to your exported slides — edit the selected slide below."
+                              : deckUsesExportRasterPreview && deckPreviewError
+                                ? "Using interactive layout preview (export-accurate images unavailable on this server)."
+                                : "Full-deck preview (Gamma-style) — review before exporting."}
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={handleBackHome}
-                        className="inline-flex h-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-black/30 px-4 text-sm font-semibold text-zinc-200 transition hover:bg-black/15"
+                        className="inline-flex shrink-0 items-center gap-2 text-zinc-200"
+                        aria-label="Go to home"
                       >
-                        ← Home
+                        <span className="lf-home-arrow-btn" aria-hidden>
+                          <span className="lf-home-arrow-box">
+                            <span className="lf-home-arrow-elem">←</span>
+                            <span className="lf-home-arrow-elem">←</span>
+                          </span>
+                        </span>
+                        <span className="text-sm font-semibold">Home</span>
                       </button>
                     </div>
 
@@ -2712,6 +3099,17 @@ export function LfAiApp({
                           className="inline-flex h-10 items-center justify-center rounded-xl border border-white/10 bg-black/30 px-4 text-sm font-semibold text-zinc-200 transition hover:bg-black/15 lg:hidden"
                         >
                           Show slides panel
+                        </button>
+                      ) : null}
+                      {deckUsesExportRasterPreview ? (
+                        <button
+                          type="button"
+                          disabled={deckPreviewLoading}
+                          onClick={() => void loadDeckPreview(true)}
+                          className="inline-flex h-10 items-center justify-center rounded-xl border border-zinc-500/40 bg-zinc-800/40 px-4 text-sm font-semibold text-zinc-200 transition hover:bg-zinc-800/70 disabled:cursor-not-allowed disabled:opacity-60"
+                          title="Rebuild slide images from the latest deck (after edits or template changes)."
+                        >
+                          {deckPreviewLoading ? "Refreshing…" : "Refresh design preview"}
                         </button>
                       ) : null}
                         <button
@@ -2827,13 +3225,16 @@ export function LfAiApp({
 
                   <div className="mt-6 max-h-[min(78vh,calc(100vh-10rem))] flex-1 overflow-y-auto pr-1">
                     <div className="space-y-20 pb-16 pt-2">
-                      {slides.map((s) => (
-                        // Deck preview should only show a chart when it is actually attached for export
-                        // (`chartSnapshotUrl` exists). Generated-but-not-attached `chart` payloads are hidden.
-                        // (This keeps the UI behavior consistent with the "Add chart to selected slide" flow.)
-                        <GammaSlideRenderer
-                          key={s.id}
-                          slide={
+                      {deckUsesExportRasterPreview && deckPreviewLoading && !deckPreviewUrls?.length ? (
+                        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-white/10 bg-black/20 py-16 text-center text-sm text-zinc-400">
+                          <span className="inline-block h-8 w-8 animate-spin rounded-full border-2 border-zinc-600 border-t-amber-400" aria-hidden />
+                          <span>Building export-accurate previews (same as your .pptx download)…</span>
+                        </div>
+                      ) : (
+                        orderedSlides.map((s, slideIdx) => {
+                          // FMOS should always render all 6 preview slides at once (no click-to-reveal).
+                          const showGamma = isFmosDeck || !faithfulPreviewActive || s.id === selectedSlideId;
+                          const slideForRender =
                             s.content?.chartSnapshotUrl
                               ? s
                               : ({
@@ -2843,32 +3244,93 @@ export function LfAiApp({
                                     chart: undefined,
                                     chartSnapshotUrl: undefined,
                                   },
-                                } as ApiSlide)
-                          }
-                          theme={gammaEditorTheme}
-                          isSelected={s.id === selectedSlideId}
-                          streamLargePreview
-                          onSelect={() => setSelectedSlideId(s.id)}
-                          onCustomize={() => {
-                            setSelectedSlideId(s.id);
-                            setCustomizeOpen(true);
-                          }}
-                          onAiEdit={() => {
-                            setSelectedSlideId(s.id);
-                            setAiEditOpen(true);
-                          }}
-                          onImageEdit={() => {
-                            setSelectedSlideId(s.id);
-                            setAiEditOpen(true);
-                          }}
-                          onImageRemove={() => void handleRemoveSlideImage(s.id)}
-                          onChartRemove={() => void handleRemoveSlideChart(s.id)}
-                          onChartPlacementCommit={(slideId, placement, snapshotUrl) =>
-                            void handleChartPlacementCommit(slideId, placement, snapshotUrl)
-                          }
-                          onRichContentPatch={(slideId, patch) => void handleRichContentPatch(slideId, patch)}
-                        />
-                      ))}
+                                } as ApiSlide);
+                          const pngUrl =
+                            faithfulPreviewActive && deckPreviewUrls && deckPreviewUrls[slideIdx]
+                              ? deckPreviewUrls[slideIdx]
+                              : null;
+
+                          return (
+                            <div
+                              key={s.id}
+                              className="space-y-4 cursor-pointer"
+                              onClick={() => setSelectedSlideId(s.id)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedSlideId(s.id);
+                                }
+                              }}
+                            >
+                              {pngUrl && !isFmosDeck ? (
+                                <div className="relative mx-auto w-full max-w-6xl overflow-hidden rounded-2xl border border-white/10 bg-black/20 shadow-2xl ring-1 ring-white/5">
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={pngUrl}
+                                    alt=""
+                                    className="block h-auto w-full"
+                                    loading={slideIdx < 2 ? "eager" : "lazy"}
+                                    decoding="async"
+                                  />
+                                </div>
+                              ) : null}
+                              {showGamma ? (
+                                isFmosDeck ? (
+                                  <div className="mx-auto w-full max-w-6xl">
+                                    <FMOSSlideRenderer
+                                      slide={{
+                                        id: s.id,
+                                        slideIndex:
+                                          typeof s.order === "number" && Number.isFinite(s.order)
+                                            ? Math.max(0, Math.floor(s.order) - 1)
+                                            : slideIdx,
+                                        content: (slideForRender.content ?? {}) as Record<string, unknown>,
+                                        title: s.title,
+                                      }}
+                                      isSelected={s.id === selectedSlideId}
+                                      onClick={() => setSelectedSlideId(s.id)}
+                                      scale={1}
+                                    />
+                                  </div>
+                                ) : (
+                                  <GammaSlideRenderer
+                                    slide={slideForRender}
+                                    theme={gammaEditorTheme}
+                                    isSelected={s.id === selectedSlideId}
+                                    streamLargePreview
+                                    onSelect={() => setSelectedSlideId(s.id)}
+                                    onCustomize={() => {
+                                      setSelectedSlideId(s.id);
+                                      setCustomizeOpen(true);
+                                    }}
+                                    onAiEdit={() => {
+                                      setSelectedSlideId(s.id);
+                                      setAiEditOpen(true);
+                                    }}
+                                    onImageEdit={() => {
+                                      setSelectedSlideId(s.id);
+                                      setAiEditOpen(true);
+                                    }}
+                                    onImageRemove={() => void handleRemoveSlideImage(s.id)}
+                                    onChartRemove={() => void handleRemoveSlideChart(s.id)}
+                                    onChartPlacementCommit={(slideId, placement, snapshotUrl) =>
+                                      void handleChartPlacementCommit(slideId, placement, snapshotUrl)
+                                    }
+                                    onRichContentPatch={(slideId, patch) => void handleRichContentPatch(slideId, patch)}
+                                  />
+                                )
+                              ) : (
+                                <div className="mx-auto max-w-2xl rounded-xl border border-dashed border-white/10 bg-white/5 px-4 py-3 text-center text-xs text-zinc-500">
+                                  Select this slide to edit content, charts, and layout (matches export when you
+                                  refresh the design preview).
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 </div>
@@ -3165,6 +3627,7 @@ export function LfAiApp({
         open={customizeOpen && !!selectedSlide}
         onClose={() => setCustomizeOpen(false)}
         style={selectedSlide ? getMergedGammaStyle(selectedSlide) : {}}
+        lfMode={templateName === "lfTemplate"}
         onApply={(next) => {
           void handleApplyGammaStyle(next);
           setCustomizeOpen(false);
@@ -3233,6 +3696,17 @@ export function LfAiApp({
           userLabel={user.username}
         />
       ) : null}
+
+      <PromptEnhancerPanel
+        open={advancedEnhanceOpen}
+        initialPrompt={prompt}
+        onClose={() => setAdvancedEnhanceOpen(false)}
+        onAccept={(enhanced) => {
+          setPrompt(String(enhanced || "").trim());
+          setAdvancedEnhanceOpen(false);
+          pushToast({ variant: "success", title: "Prompt enhanced", message: "Advanced enhanced prompt applied." });
+        }}
+      />
     </div>
   );
 }

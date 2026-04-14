@@ -22,7 +22,7 @@ const playfair = Playfair_Display({
 
 
 export const metadata: Metadata = {
-  title: "LF AI",
+  title: "NOVA AI",
   description: "Create presentations from a prompt",
 };
 

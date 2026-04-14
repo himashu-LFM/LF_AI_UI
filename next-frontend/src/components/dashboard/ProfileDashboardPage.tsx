@@ -11,9 +11,12 @@ import { generateChartTitle } from "@/utils/chartTitleGenerator";
 import { toDateFromApi } from "../../lib/dateUtils";
 import { downloadChartAsPng } from "@/lib/chartPngDownload";
 import { useToast } from "@/components/common/ToastProvider";
+import { presentationDisplayTitle } from "@/lib/presentationTitle";
+import { GravityStarsBackground } from "@/components/animate-ui/components/backgrounds/gravity-stars";
 
 type ViewMode = "card" | "list";
 type FilterType = "all" | "recent" | "favorites";
+type ContentPanel = "ppt" | "chart";
 
 type DashboardPresentation = {
   id: string;
@@ -212,6 +215,7 @@ export function ProfileDashboardPage() {
   const [presentations, setPresentations] = useState<DashboardPresentation[]>([]);
   const [recycleBin, setRecycleBin] = useState<DashboardPresentation[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>("card");
+  const [activePanel, setActivePanel] = useState<ContentPanel>("ppt");
   const [filterType, setFilterType] = useState<FilterType>("all");
   const [searchQuery, setSearchQuery] = useState("");
   type PresentationSort = "updated_desc" | "updated_asc" | "created_desc" | "created_asc" | "size_asc" | "size_desc";
@@ -588,9 +592,15 @@ export function ProfileDashboardPage() {
   }, [userId, presentations.length]);
 
   return (
-    <div className="min-h-screen bg-[#0B0F1A] text-white">
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <header className="rounded-2xl border border-[#1F2937] bg-[#111827] px-5 py-4 transition-all duration-200">
+    <div className="relative min-h-screen overflow-hidden bg-[#020408] text-white">
+      <GravityStarsBackground className="opacity-60" />
+      <div className="pointer-events-none absolute inset-0 z-0">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_0%_0%,rgba(12,18,33,0.85),transparent_48%),radial-gradient(circle_at_100%_0%,rgba(42,30,8,0.5),transparent_45%),radial-gradient(circle_at_100%_100%,rgba(7,24,40,0.45),transparent_48%),radial-gradient(circle_at_0%_100%,rgba(30,12,45,0.42),transparent_48%)]" />
+        <div className="absolute left-[-12%] top-[-15%] h-[45rem] w-[45rem] rounded-full bg-blue-900/20 blur-[120px]" />
+        <div className="absolute bottom-[-20%] right-[-10%] h-[40rem] w-[40rem] rounded-full bg-fuchsia-900/15 blur-[120px]" />
+      </div>
+      <div className="relative z-10 mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-10">
+        <header className="rounded-2xl border border-[#1F2937] bg-gradient-to-br from-[#111827] via-[#0E1628] to-[#0B0F1A] px-5 py-4 shadow-[0_20px_55px_rgba(3,8,20,0.42)] transition-all duration-200">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-center gap-3">
               <button
@@ -602,13 +612,13 @@ export function ProfileDashboardPage() {
               >
                 <img
                   src="/lf-ai-mark.png"
-                  alt="LF AI"
+                  alt="NOVA AI"
                   className="h-9 w-9 shrink-0 rounded-md bg-black object-contain"
                 />
               </button>
               <div>
-                <p className="text-base font-semibold text-yellow-300 sm:text-lg">Profile Dashboard</p>
-                <p className="text-xs leading-relaxed text-[#9CA3AF]">Manage, search and resume your presentations.</p>
+                <p className="text-base font-semibold text-yellow-300 sm:text-lg">Profile Command Center</p>
+                <p className="text-xs leading-relaxed text-[#9CA3AF]">Manage decks and charts with one unified workspace.</p>
               </div>
             </div>
 
@@ -651,9 +661,68 @@ export function ProfileDashboardPage() {
               </button>
             </div>
           </div>
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="inline-flex w-full max-w-md rounded-full border border-[#2A3447] bg-[#0B0F1A]/80 p-1 shadow-inner shadow-black/40">
+              <button
+                type="button"
+                onClick={() => setActivePanel("ppt")}
+                className={[
+                  "flex-1 rounded-full px-4 py-2 text-sm font-semibold transition-all duration-200",
+                  activePanel === "ppt"
+                    ? "bg-gradient-to-r from-[#FACC15] to-[#F59E0B] text-black shadow-[0_10px_30px_rgba(250,204,21,0.28)]"
+                    : "text-[#9CA3AF] hover:bg-white/5 hover:text-white",
+                ].join(" ")}
+              >
+                PPT Panel ({presentations.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePanel("chart")}
+                className={[
+                  "flex-1 rounded-full px-4 py-2 text-sm font-semibold transition-all duration-200",
+                  activePanel === "chart"
+                    ? "bg-gradient-to-r from-sky-400 to-cyan-300 text-[#04111f] shadow-[0_10px_30px_rgba(56,189,248,0.28)]"
+                    : "text-[#9CA3AF] hover:bg-white/5 hover:text-white",
+                ].join(" ")}
+              >
+                Chart Panel ({charts.length})
+              </button>
+            </div>
+            <p className="text-xs text-[#9CA3AF]">
+              {activePanel === "ppt"
+                ? "Browse decks, favorite important work, and jump back into editing."
+                : "Review generated charts, download PNGs, and keep visual assets organized."}
+            </p>
+          </div>
         </header>
 
-        <section className="mt-5 rounded-2xl border border-[#1F2937] bg-[#111827] p-3 sm:p-4">
+        {activePanel === "ppt" ? (
+          <section className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur-xl">
+              <p className="text-[10px] font-black uppercase tracking-[0.24em] text-zinc-400">Presentations</p>
+              <p className="mt-2 text-3xl font-black text-zinc-100">{presentations.length}</p>
+              <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#fed74c]">Active archive</p>
+            </div>
+            <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur-xl">
+              <p className="text-[10px] font-black uppercase tracking-[0.24em] text-zinc-400">Favorites</p>
+              <p className="mt-2 text-3xl font-black text-zinc-100">{presentations.filter((p) => p.isFavorite).length}</p>
+              <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-cyan-300">Pinned decks</p>
+            </div>
+            <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur-xl">
+              <p className="text-[10px] font-black uppercase tracking-[0.24em] text-zinc-400">Charts</p>
+              <p className="mt-2 text-3xl font-black text-zinc-100">{charts.length}</p>
+              <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-fuchsia-300">Visual assets</p>
+            </div>
+            <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur-xl">
+              <p className="text-[10px] font-black uppercase tracking-[0.24em] text-zinc-400">Recycle</p>
+              <p className="mt-2 text-3xl font-black text-zinc-100">{recycleBin.length + chartRecycleBin.length}</p>
+              <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-300">Recoverable</p>
+            </div>
+          </section>
+        ) : null}
+
+        {activePanel === "ppt" ? (
+          <section className="mt-5 rounded-2xl border border-[#1F2937] bg-[#111827] p-3 sm:p-4">
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div className="inline-flex rounded-full border border-[#1F2937] bg-[#0B0F1A] p-1">
               {([
@@ -702,133 +771,138 @@ export function ProfileDashboardPage() {
               </div>
             </div>
           </div>
-        </section>
+          </section>
+        ) : null}
 
         {error ? (
           <div className="mt-4 rounded-xl border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-100">{error}</div>
         ) : null}
 
-        <main className="mt-6">
-          {loading ? (
-            <SkeletonGrid mode={viewMode} />
-          ) : filtered.length === 0 ? (
-            <div className="rounded-2xl border border-[#1F2937] bg-[#111827] px-6 py-12 text-center">
-              <p className="text-xl font-bold text-white">No presentations found</p>
-              <p className="mt-2 text-sm leading-relaxed text-[#9CA3AF]">Create your first deck or adjust filters/search to view saved work.</p>
-              <button
-                type="button"
-                onClick={() => router.push("/home")}
-                className="mt-6 rounded-full bg-[#FACC15] px-5 py-2.5 text-sm font-bold text-black transition-all duration-200 hover:scale-[1.02] hover:brightness-110"
-              >
-                Create New PPT
-              </button>
+        {activePanel === "ppt" ? (
+          <main className="mt-6">
+            {loading ? (
+              <SkeletonGrid mode={viewMode} />
+            ) : filtered.length === 0 ? (
+              <div className="rounded-2xl border border-[#1F2937] bg-[#111827] px-6 py-12 text-center">
+                <p className="text-xl font-bold text-white">No presentations found</p>
+                <p className="mt-2 text-sm leading-relaxed text-[#9CA3AF]">Create your first deck or adjust filters/search to view saved work.</p>
+                <button
+                  type="button"
+                  onClick={() => router.push("/home")}
+                  className="mt-6 rounded-full bg-[#FACC15] px-5 py-2.5 text-sm font-bold text-black transition-all duration-200 hover:scale-[1.02] hover:brightness-110"
+                >
+                  Create New PPT
+                </button>
+              </div>
+            ) : viewMode === "card" ? (
+              <CardGrid
+                items={filtered}
+                deckPreviews={deckPreviews}
+                previewsLoading={deckPreviewsLoading}
+                onOpen={openPresentation}
+                onToggleFavorite={toggleFavorite}
+                onDelete={moveToRecycleBin}
+              />
+            ) : (
+              <ListTable items={filtered} onOpen={openPresentation} onToggleFavorite={toggleFavorite} onDelete={moveToRecycleBin} />
+            )}
+          </main>
+        ) : (
+          <section className="mt-6 rounded-2xl border border-[#1F2937] bg-gradient-to-br from-[#0E1525] via-[#111827] to-[#0B0F1A] p-4 sm:p-5 shadow-[0_20px_50px_rgba(0,0,0,0.32)]">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <div className="text-sm font-bold text-yellow-300">Chart Panel</div>
+                <div className="text-xs text-zinc-500">All AI-generated charts are stored here.</div>
+              </div>
+              <div className="flex items-center gap-3">
+                <select
+                  value={chartSort}
+                  onChange={(e) => setChartSort(e.target.value as any)}
+                  className="h-9 rounded-full border border-[#1F2937] bg-[#0B0F1A] px-3 text-xs text-white outline-none focus:border-[#FACC15]/60"
+                  style={{ colorScheme: "dark" }}
+                >
+                  <option value="created_desc">Date: Newest</option>
+                  <option value="created_asc">Date: Oldest</option>
+                  <option value="name_asc">Name: A-Z</option>
+                  <option value="name_desc">Name: Z-A</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => router.push("/home")}
+                  className="rounded-md border border-[#1F2937] bg-[#0B0F1A] px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:border-[#FACC15]/50 hover:text-[#FACC15]"
+                >
+                  Generate more charts
+                </button>
+              </div>
             </div>
-          ) : viewMode === "card" ? (
-            <CardGrid
-              items={filtered}
-              deckPreviews={deckPreviews}
-              previewsLoading={deckPreviewsLoading}
-              onOpen={openPresentation}
-              onToggleFavorite={toggleFavorite}
-              onDelete={moveToRecycleBin}
-            />
-          ) : (
-            <ListTable items={filtered} onOpen={openPresentation} onToggleFavorite={toggleFavorite} onDelete={moveToRecycleBin} />
-          )}
-        </main>
-        <section className="mt-8 rounded-2xl border border-[#1F2937] bg-[#111827] p-4 sm:p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <div className="text-sm font-bold text-yellow-300">Chart Panel</div>
-              <div className="text-xs text-zinc-500">All AI-generated charts are stored here.</div>
-            </div>
-            <div className="flex items-center gap-3">
-              <select
-                value={chartSort}
-                onChange={(e) => setChartSort(e.target.value as any)}
-                className="h-9 rounded-full border border-[#1F2937] bg-[#0B0F1A] px-3 text-xs text-white outline-none focus:border-[#FACC15]/60"
-                style={{ colorScheme: "dark" }}
-              >
-                <option value="created_desc">Date: Newest</option>
-                <option value="created_asc">Date: Oldest</option>
-                <option value="name_asc">Name: A-Z</option>
-                <option value="name_desc">Name: Z-A</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => router.push("/home")}
-                className="rounded-md border border-[#1F2937] bg-[#0B0F1A] px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:border-[#FACC15]/50 hover:text-[#FACC15]"
-              >
-                Generate more charts
-              </button>
-            </div>
-          </div>
-          {loadingCharts ? (
-            <div className="rounded-xl border border-[#1F2937] bg-[#0B0F1A] px-3 py-4 text-sm text-zinc-400">Loading charts…</div>
-          ) : charts.length === 0 ? (
-            <div className="rounded-xl border border-[#1F2937] bg-[#0B0F1A] px-3 py-4 text-sm text-zinc-400">
-              No charts yet. Use the new Generate Chart panel on home page.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {chartsSorted.map((chart) => {
-                const { title: displayChartTitle } = generateChartTitle(chart, {
-                  sourceFileName: chart.sourceName ?? undefined,
-                  slideTitle: chart.sourceName ?? undefined,
-                });
-                const pngSlug =
-                  displayChartTitle
-                    .replace(/[^a-z0-9]+/gi, "-")
-                    .replace(/^-|-$/g, "")
-                    .slice(0, 72) || "chart";
-                return (
-                  <div key={chart.id} className="rounded-xl border border-[#1F2937] bg-[#0B0F1A] p-3">
-                    <div className="mb-2 flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-semibold leading-snug text-zinc-100" title={displayChartTitle}>
-                          {displayChartTitle}
+            {loadingCharts ? (
+              <div className="rounded-xl border border-[#1F2937] bg-[#0B0F1A] px-3 py-4 text-sm text-zinc-400">Loading charts…</div>
+            ) : charts.length === 0 ? (
+              <div className="rounded-xl border border-[#1F2937] bg-[#0B0F1A] px-3 py-4 text-sm text-zinc-400">
+                No charts yet. Use the new Generate Chart panel on home page.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {chartsSorted.map((chart) => {
+                  const { title: displayChartTitle } = generateChartTitle(chart, {
+                    sourceFileName: chart.sourceName ?? undefined,
+                    slideTitle: chart.sourceName ?? undefined,
+                  });
+                  const pngSlug =
+                    displayChartTitle
+                      .replace(/[^a-z0-9]+/gi, "-")
+                      .replace(/^-|-$/g, "")
+                      .slice(0, 72) || "chart";
+                  return (
+                    <div key={chart.id} className="rounded-xl border border-[#1F2937] bg-[#0B0F1A] p-3">
+                      <div className="mb-2 flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold leading-snug text-zinc-100" title={displayChartTitle}>
+                            {displayChartTitle}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-500">
+                            {chart.sourceName ? chart.sourceName : chart.sourceType ?? "PROMPT"} • {formatDate(chart.createdAt)}
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-zinc-500">
-                          {chart.sourceName ? chart.sourceName : chart.sourceType ?? "PROMPT"} • {formatDate(chart.createdAt)}
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadChartAsPng(`profile-chart-${chart.id}`, pngSlug).catch((e) =>
+                                setError(e instanceof Error ? e.message : String(e)),
+                              )
+                            }
+                            className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                          >
+                            PNG
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveChartToBin(chart.id)}
+                            className="rounded-md border border-red-400/30 bg-red-500/10 px-2 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20"
+                          >
+                            Delete
+                          </button>
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void downloadChartAsPng(`profile-chart-${chart.id}`, pngSlug).catch((e) =>
-                              setError(e instanceof Error ? e.message : String(e)),
-                            )
-                          }
-                          className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
-                        >
-                          PNG
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveChartToBin(chart.id)}
-                          className="rounded-md border border-red-400/30 bg-red-500/10 px-2 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20"
-                        >
-                          Delete
-                        </button>
+                      <div id={`profile-chart-${chart.id}`}>
+                        <ChartRenderer
+                          chart={chart}
+                          showHeader={false}
+                          chartContext={{
+                            sourceFileName: chart.sourceName ?? undefined,
+                            slideTitle: chart.sourceName ?? undefined,
+                          }}
+                        />
                       </div>
                     </div>
-                    <div id={`profile-chart-${chart.id}`}>
-                      <ChartRenderer
-                        chart={chart}
-                        showHeader={false}
-                        chartContext={{
-                          sourceFileName: chart.sourceName ?? undefined,
-                          slideTitle: chart.sourceName ?? undefined,
-                        }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+        {activePanel === "chart" ? null : null}
       </div>
       <button
         type="button"
@@ -1062,11 +1136,11 @@ function CardGrid({
         const imageUrl = preview?.imageUrl ?? null;
 
         const textPanel = (
-          <div className="flex min-h-0 flex-1 flex-col justify-center gap-1.5 bg-gradient-to-br from-[#0B0F1A] via-[#111827] to-[#0B0F1A] p-3 sm:p-4">
-            <h4 className="line-clamp-2 bg-gradient-to-r from-[#FACC15] via-[#FDE047] to-[#F472B6] bg-clip-text text-base font-bold leading-tight text-transparent sm:text-lg">
+          <div className="flex min-h-0 flex-1 flex-col justify-center gap-1.5 bg-gradient-to-br from-[#091224] via-[#0b162c] to-[#0a0f1d] p-3 sm:p-4">
+            <h4 className="line-clamp-2 text-base font-extrabold uppercase leading-tight text-[#fed74c] sm:text-lg">
               {slideTitle}
             </h4>
-            <p className="line-clamp-3 text-[11px] leading-snug text-[#9CA3AF] sm:text-xs">{subtitle}</p>
+            <p className="line-clamp-3 text-[11px] uppercase leading-snug tracking-wide text-[#b9c2d0] sm:text-xs">{subtitle}</p>
           </div>
         );
 
@@ -1083,6 +1157,7 @@ function CardGrid({
                 : undefined
             }
           >
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-black/20" />
             {!imageUrl ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-gradient-to-br from-zinc-800/90 to-zinc-950 p-2">
                 <img src="/lf-ai-mark.png" alt="" className="h-8 w-8 opacity-40" />
@@ -1103,7 +1178,7 @@ function CardGrid({
             onKeyDown={(e) => {
               if (e.key === "Enter") onOpen(p.id);
             }}
-            className="group cursor-pointer overflow-hidden rounded-xl border border-[#1F2937] bg-[#111827] transition-all duration-200 hover:scale-[1.01] hover:border-[#FACC15]/50 hover:shadow-[0_12px_40px_rgba(0,0,0,0.35)]"
+            className="group relative overflow-hidden rounded-[1.4rem] border border-white/10 bg-white/[0.03] shadow-[0_18px_55px_rgba(0,0,0,0.35)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:border-[#fed74c]/45"
           >
             <div className="aspect-[16/10] w-full overflow-hidden">
               <div className="grid h-full w-full grid-cols-2">
@@ -1120,67 +1195,50 @@ function CardGrid({
                 )}
               </div>
             </div>
-
-            <div className="flex flex-col gap-3 border-t border-[#1F2937] bg-[#0B0F1A] p-4">
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="line-clamp-2 min-w-0 flex-1 text-base font-bold leading-snug text-white">{p.title}</h3>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="text-[#6B7280]" title="Saved deck" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75">
-                      <rect x="5" y="11" width="14" height="10" rx="2" />
-                      <path d="M9 11V8a3 3 0 0 1 6 0v3" />
-                    </svg>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleFavorite(p.id);
-                    }}
-                    aria-label={p.isFavorite ? "Remove favorite" : "Mark favorite"}
-                    className={`rounded-md px-1.5 py-1 text-sm transition-all duration-200 ${
-                      p.isFavorite ? "text-[#FACC15]" : "text-[#6B7280] hover:text-[#FACC15]"
-                    }`}
-                  >
-                    ★
-                  </button>
-                </div>
+            <div className="space-y-3 border-t border-white/10 bg-black/20 p-4">
+              <h3 className="line-clamp-2 text-[1.05rem] font-bold leading-tight text-zinc-100">{presentationDisplayTitle(p.title)}</h3>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-zinc-400">{formatRelativeUpdated(p.updatedAt)}</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-300">
+                  {p.slideCount ?? "—"} slides
+                </span>
               </div>
-
-              <div className="flex items-end justify-between gap-2">
-                <p className="text-xs text-[#9CA3AF]">{formatRelativeUpdated(p.updatedAt)}</p>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpen(p.id);
-                    }}
-                    className="rounded-lg p-2 text-[#9CA3AF] transition-colors hover:bg-white/5 hover:text-[#FACC15]"
-                    title="Open deck"
-                    aria-label="Open deck preview"
-                  >
-                    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-                      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDelete(p.id);
-                    }}
-                    className="rounded-lg p-2 text-[#9CA3AF] transition-colors hover:bg-red-500/15 hover:text-red-300"
-                    title="Move to recycle bin"
-                    aria-label="Move deck to recycle bin"
-                  >
-                    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-                      <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z" />
-                      <path d="M10 11v6M14 11v6" />
-                    </svg>
-                  </button>
-                </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFavorite(p.id);
+                  }}
+                  aria-label={p.isFavorite ? "Remove favorite" : "Mark favorite"}
+                  className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                    p.isFavorite
+                      ? "border-[#fed74c]/50 bg-[#fed74c]/15 text-[#fed74c]"
+                      : "border-white/15 bg-white/5 text-zinc-300 hover:border-[#fed74c]/40 hover:text-[#fed74c]"
+                  }`}
+                >
+                  ★
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    window.open(`/api/export/${encodeURIComponent(p.id)}`, "_blank", "noopener,noreferrer");
+                  }}
+                  className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  Export
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(p.id);
+                  }}
+                  className="ml-auto rounded-full border border-red-400/30 bg-red-500/10 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/20"
+                >
+                  Bin
+                </button>
               </div>
             </div>
           </article>
@@ -1222,7 +1280,7 @@ function ListTable({
           }}
           className="grid cursor-pointer grid-cols-12 border-b border-[#1F2937] px-4 py-3 text-sm text-white transition-all duration-200 hover:bg-white/[0.03] last:border-b-0"
         >
-          <div className="col-span-4 truncate pr-2 font-semibold">{p.title}</div>
+          <div className="col-span-4 truncate pr-2 font-semibold">{presentationDisplayTitle(p.title)}</div>
           <div className="col-span-3 truncate pr-2 text-[#9CA3AF]">{p.description?.trim() || "No description available."}</div>
           <div className="col-span-2 truncate pr-2 text-[#9CA3AF]">{formatDate(p.updatedAt)}</div>
           <div className="col-span-1 text-center">

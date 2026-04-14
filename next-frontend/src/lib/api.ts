@@ -169,6 +169,17 @@ export async function generatePresentationFromTopic(input: {
   return (await res.json()) as { jobId: string };
 }
 
+/** Template-locked generation path (`LF Template`) — returns completed deck + export URL. */
+export async function generateTemplatePresentation(input: { prompt: string; userId?: string }) {
+  return request<{ presentation_id: string; slides: Array<Record<string, unknown>>; export_url?: string | null }>(
+    "/presentations/template-generate",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export type GetPresentationOptions = {
   viewerUserId?: string;
   /** Shown in owner share analytics when this viewer opens the link. */
@@ -309,6 +320,43 @@ export async function applyPremiumDeck(
       body: JSON.stringify(body ?? {}),
     },
   );
+}
+
+/** User-uploaded PPTX masters (see repo ``New_Templates`` / ``POST .../ppt/user-templates/upload``). */
+export type UserPptxTemplateMeta = {
+  key: string;
+  displayName: string;
+  kind: "pptx";
+  fileName?: string;
+};
+
+export async function fetchTemplatesCatalog() {
+  return request<{ userPptxTemplates?: UserPptxTemplateMeta[] }>("/templates", { method: "GET" });
+}
+
+export async function uploadUserPptxTemplate(file: File): Promise<UserPptxTemplateMeta> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetchWithRetry(`${API_BASE_URL}/ppt/user-templates/upload`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    try {
+      const j = JSON.parse(text) as { detail?: string };
+      throw new ApiError(j.detail || `Upload failed (${res.status})`, { status: res.status });
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      throw new ApiError(`Upload failed: ${res.status}`, { status: res.status });
+    }
+  }
+  const j = (await res.json()) as { success?: boolean; data?: UserPptxTemplateMeta };
+  const d = j.data;
+  if (!d?.key) {
+    throw new ApiError("Invalid upload response", { status: res.status });
+  }
+  return d;
 }
 
 export type { ApiSlide, ApiPresentation };

@@ -2,6 +2,31 @@ import type { ApiSlide } from "./types";
 import type { GammaLayoutPreset, GammaSlideStyle } from "./gammaTypes";
 import { DEFAULT_GAMMA_STYLE } from "./gammaTypes";
 
+const LF_TO_BASE_PRESET: Record<
+  "lf_movie_series" | "lf_executive_summary" | "lf_views_volume" | "lf_competitive_benchmarking" | "lf_top_conversation_themes" | "lf_consumer",
+  Exclude<GammaLayoutPreset, "lf_movie_series" | "lf_executive_summary" | "lf_views_volume" | "lf_competitive_benchmarking" | "lf_top_conversation_themes" | "lf_consumer">
+> = {
+  lf_movie_series: "hero_split",
+  lf_executive_summary: "two_column",
+  lf_views_volume: "stats_split",
+  lf_competitive_benchmarking: "title_bullets",
+  lf_top_conversation_themes: "two_column",
+  lf_consumer: "two_column",
+};
+
+export function normalizeGammaLayoutPreset(preset: GammaLayoutPreset): Exclude<
+  GammaLayoutPreset,
+  "lf_movie_series" | "lf_executive_summary" | "lf_views_volume" | "lf_competitive_benchmarking" | "lf_top_conversation_themes" | "lf_consumer"
+> {
+  if (preset in LF_TO_BASE_PRESET) {
+    return LF_TO_BASE_PRESET[preset as keyof typeof LF_TO_BASE_PRESET];
+  }
+  return preset as Exclude<
+    GammaLayoutPreset,
+    "lf_movie_series" | "lf_executive_summary" | "lf_views_volume" | "lf_competitive_benchmarking" | "lf_top_conversation_themes" | "lf_consumer"
+  >;
+}
+
 export function inferPresetFromLegacyLayout(layoutType: string | undefined): GammaLayoutPreset {
   switch (layoutType) {
     case "two_column":

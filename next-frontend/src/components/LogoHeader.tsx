@@ -19,7 +19,7 @@ export function LogoHeader({ userDisplayName, userEmail, onSignOut }: LogoHeader
       <div className="flex min-w-0 items-center gap-3">
         <img
           src="/lf-ai-mark.png"
-          alt="LF AI"
+          alt="NOVA AI"
           className="logo-header h-10 w-10 shrink-0 rounded-md bg-black object-contain 
             border-2 border-yellow-300/60 
             shadow-lg shadow-yellow-200/30
@@ -36,7 +36,7 @@ export function LogoHeader({ userDisplayName, userEmail, onSignOut }: LogoHeader
 
         />
         <div className="flex min-w-0 flex-col leading-tight">
-          <span className="text-sm font-bold tracking-wide text-yellow-300">LF AI</span>
+          <span className="text-sm font-bold tracking-wide text-yellow-300">NOVA AI</span>
           <span className="truncate text-xs tracking-wide text-yellow-300/85">Prompt to Presentation</span>
         </div>
       </div>
